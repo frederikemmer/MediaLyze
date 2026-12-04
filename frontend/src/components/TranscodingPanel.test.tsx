@@ -327,6 +327,23 @@ describe("TranscodingPanel", () => {
     expect(federationRequest).not.toHaveBeenCalled();
   });
 
+  it("explains automatic MOV text conversion when copying subtitles to MKV", async () => {
+    renderTranscodingPanel({
+      ...file,
+      subtitle_streams: file.subtitle_streams.map((stream) => ({ ...stream, codec: "mov_text" })),
+    });
+    await screen.findByRole("region", { name: "Source summary" });
+    fireEvent.change(screen.getByLabelText("Target container"), { target: { value: "mkv" } });
+    fireEvent.click(screen.getByRole("tab", { name: /Subtitles/ }));
+
+    const action = screen.getByRole("combobox", { name: "Action for stream 2" });
+    expect(action).toHaveValue("copy");
+    expect(action).toHaveAttribute(
+      "title",
+      "MKV output automatically converts MOV text subtitles to SRT when Copy is selected.",
+    );
+  });
+
   it("edits structured stream fields without rendering a separate variant section", async () => {
     renderTranscodingPanel();
 

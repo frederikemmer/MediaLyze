@@ -1902,6 +1902,7 @@
     "copyNote": "Copia sin recodificar: el códec y la calidad se mantienen como en el origen. Puedes cambiar los metadatos de idioma de la pista.",
     "actionHelpAria": "Explicar la acción de la pista",
     "actionHelp": "Copiar conserva el códec y la calidad sin recodificar; los metadatos de idioma se pueden cambiar. Codificar convierte la pista con los controles seleccionados. Eliminar la excluye de la salida.",
+    "mkvMovTextHelp": "Al seleccionar Copiar, la salida MKV convierte automáticamente los subtítulos MOV text a SRT.",
     "encoderInfoAria": "Información de {{encoder}}",
     "encoderInfo": "{{encoder}} produce {{codec}} mediante codificación {{mode}}. {{quality}}",
     "encoderQualitySummary": "Control de calidad: {{mode}}, {{min}}–{{max}} (predeterminado {{default}}).",

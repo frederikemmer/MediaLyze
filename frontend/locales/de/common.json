@@ -2169,6 +2169,7 @@
     "copyNote": "Kopieren ohne Neukodierung: Codec und Qualität bleiben wie in der Quelle. Die Sprachmetadaten der Spur kannst du ändern.",
     "actionHelpAria": "Aktion für Spur erklären",
     "actionHelp": "Copy übernimmt Codec und Qualität ohne Neukodierung; die Sprachmetadaten können geändert werden. Codieren wandelt die Spur mit den gewählten Einstellungen um. Entfernen schließt sie aus der Ausgabe aus.",
+    "mkvMovTextHelp": "Bei einer MKV-Ausgabe werden MOV-Text-Untertitel mit der Aktion „Kopieren“ automatisch zu SRT konvertiert.",
     "encoderInfoAria": "Info zu {{encoder}}",
     "encoderInfo": "{{encoder}} erzeugt {{codec}} mit {{mode}}-Codierung. {{quality}}",
     "encoderQualitySummary": "Qualitätssteuerung: {{mode}}, {{min}}–{{max}} (Standard {{default}}).",

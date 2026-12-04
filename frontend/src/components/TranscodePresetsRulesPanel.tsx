@@ -382,6 +382,7 @@ function replaceDefaultPresetRule(
 
 function compatiblePresetCodecs(kind: PresetRuleKind, container: TranscodePresetDefinition["container"]): string[] {
   const allowedByContainer: Partial<Record<TranscodePresetDefinition["container"], Partial<Record<PresetRuleKind, string[]>>>> = {
+    mkv: { subtitle: ["subrip", "ass", "webvtt"], external: ["subrip", "ass", "webvtt"] },
     mp4: {
       video: ["h264", "hevc", "av1", "mjpeg"],
       audio: ["aac", "ac3", "eac3", "mp3"],

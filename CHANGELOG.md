@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
 
 - Automation rules can be duplicated as disabled copies directly below the original.
 
+- Automatically convert MOV text subtitles to SRT for MKV transcodes and explain the conversion in the stream action tooltip.
+
 ## v0.21.0
 
 This release adds scan-driven transcoding rules, reusable presets, and the option to remove bad scans from library history.

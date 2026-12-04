@@ -231,6 +231,45 @@ def test_plan_rejects_raw_or_unknown_ffmpeg_arguments() -> None:
         raise AssertionError("Unknown raw FFmpeg arguments were accepted")
 
 
+@pytest.mark.parametrize(
+    ("action", "codec", "encoder", "expected_encoder"),
+    [
+        ("copy", None, None, "srt"),
+        ("keep", None, None, "srt"),
+        ("encode", "mov_text", None, "srt"),
+        ("encode", None, "mov_text", "srt"),
+        ("drop", None, None, None),
+    ],
+)
+def test_mkv_automatically_converts_mov_text_subtitles(
+    monkeypatch, tmp_path, action, codec, encoder, expected_encoder
+) -> None:
+    factory = _session_factory()
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
+    with factory() as db:
+        media_file = _media_file(db, tmp_path)
+        media_file.subtitle_streams[0].codec = "mov_text"
+        plan = _compatibility_plan()
+        plan.container = "mkv"
+        plan.subtitle_streams = [
+            TranscodeStreamPlan(stream_index=2, action=action, codec=codec, encoder=encoder, language="de")
+        ]
+        validation = transcoding.validate_transcode_plan(db, _settings(tmp_path), media_file, plan)
+
+    assert validation.valid, validation.errors
+    subtitle = validation.normalized_plan.subtitle_streams[0]
+    assert subtitle.language == "de"
+    assert plan.subtitle_streams[0].action == action
+    if expected_encoder is None:
+        assert subtitle.action == "drop"
+        assert "-c:s:0" not in validation.ffmpeg_arguments
+    else:
+        assert subtitle.action == "encode"
+        assert subtitle.codec == "subrip"
+        codec_index = validation.ffmpeg_arguments.index("-c:s:0")
+        assert validation.ffmpeg_arguments[codec_index + 1] == expected_encoder
+
+
 def test_validation_builds_explicit_maps_and_clean_filename(monkeypatch, tmp_path) -> None:
     factory = _session_factory()
     monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
@@ -799,6 +838,7 @@ def test_validation_maps_sidecars_cover_attachments_metadata_and_dispositions(mo
         sidecar = media_file.external_subtitles[0]
         plan = _compatibility_plan()
         plan.container = "mkv"
+        plan.subtitle_streams = [TranscodeStreamPlan(stream_index=2, action="copy")]
         plan.external_subtitles = [
             ExternalSubtitlePlan(subtitle_id=sidecar.id, action="encode", codec="srt", language="en")
         ]

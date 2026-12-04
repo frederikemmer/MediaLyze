@@ -2169,6 +2169,7 @@
     "copyNote": "Copied without re-encoding: codec and quality stay as in the source. You can change the stream language metadata.",
     "actionHelpAria": "Explain stream action",
     "actionHelp": "Copy preserves codec and quality without re-encoding; language metadata can be changed. Encode converts the stream with the selected controls. Remove excludes it from the output.",
+    "mkvMovTextHelp": "MKV output automatically converts MOV text subtitles to SRT when Copy is selected.",
     "encoderInfoAria": "Info for {{encoder}}",
     "encoderInfo": "{{encoder}} produces {{codec}} using {{mode}} encoding. {{quality}}",
     "encoderQualitySummary": "Quality control: {{mode}}, {{min}}–{{max}} (default {{default}}).",

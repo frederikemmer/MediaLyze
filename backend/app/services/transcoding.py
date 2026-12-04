@@ -2098,6 +2098,29 @@ def _output_codec(kind: str, decision: TranscodeStreamPlan, source_codec: str) -
     return (decision.codec or _encoder_codec(decision.encoder) or "").lower()
 
 
+def _normalize_mkv_subtitles(media_file: MediaFile, plan: TranscodePlan) -> None:
+    if plan.container != "mkv":
+        return
+
+    source_codecs = {
+        stream.stream_index: (stream.codec or "").lower() for stream in media_file.subtitle_streams
+    }
+    for decision in plan.subtitle_streams:
+        if decision.action != TranscodeStreamAction.drop and _output_codec(
+            "subtitle", decision, source_codecs.get(decision.stream_index, "")
+        ) == "mov_text":
+            decision.action = TranscodeStreamAction.encode
+            decision.codec = "subrip"
+            decision.encoder = None
+
+    sidecar_formats = {row.id: (row.format or "").lower() for row in media_file.external_subtitles}
+    for decision in plan.external_subtitles:
+        codec = sidecar_formats.get(decision.subtitle_id) if decision.action == "copy" else decision.codec
+        if decision.action != "drop" and (codec or "").lower() == "mov_text":
+            decision.action = "encode"
+            decision.codec = _default_subtitle_encoder(plan.container)
+
+
 def _normalize_plan_languages(plan: TranscodePlan) -> tuple[TranscodePlan, list[str]]:
     """Canonicalize stream language metadata and report malformed tags."""
     normalized_plan = plan.model_copy(deep=True)
@@ -2701,6 +2724,7 @@ def validate_transcode_plan(
     app_settings = get_app_settings(db, settings)
     plan, language_errors = _normalize_plan_languages(plan)
     plan = _normalize_plan_stream_defaults(media_file, plan)
+    _normalize_mkv_subtitles(media_file, plan)
     output_mode = _effective_output_mode(plan, app_settings)
     if plan.output_mode is None:
         plan.output_mode = output_mode
