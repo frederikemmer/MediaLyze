@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Update React Router and the desktop packaging dependencies minimatch and tar to address security advisories.
+
 - Select multiple transcodes for cancellation, retry, deletion, or automation-history reset. Failed transcodes can be evaluated again by their automation rule.
 
 - Show a compact live transcoding progress column and move the recorded speed history into expandable details for active and past jobs.
