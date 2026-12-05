@@ -790,6 +790,7 @@ class TranscodeVariantRead(BaseModel):
 
 
 class TranscodeJobRead(BaseModel):
+    speed_history: list[tuple[int, float]] | None = None
     origin: dict[str, str] | None = None
     model_config = ConfigDict(from_attributes=True)
 
@@ -799,6 +800,8 @@ class TranscodeJobRead(BaseModel):
     source_file_id: int | None = None
     source_video_codec: str | None = None
     source_dynamic_range: str | None = None
+    source_size_snapshot: int | None = None
+    result_size_bytes: int | None = None
     result_file_id: int | None = None
     status: str
     profile: str

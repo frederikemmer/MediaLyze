@@ -11,6 +11,7 @@
   "DELETE /libraries/{library_id}/duplicates/suppressions": "library_duplicate_suppression_delete",
   "DELETE /quality-profiles/{profile_id}": "quality_profile_delete",
   "DELETE /transcode-jobs/{job_id}": "transcode_job_delete",
+  "DELETE /transcode-jobs/{job_id}/automation-history": "transcode_job_reset_automation",
   "DELETE /transcoding/federation/members/{installation_id}": "federation_member_exclude",
   "DELETE /transcoding/formatting-presets/{preset_id}": "transcoding_formatting_preset_delete",
   "DELETE /transcoding/presets/{preset_id}": "transcoding_preset_delete",

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import ReactECharts from "echarts-for-react/lib/core";
 import * as echarts from "echarts/core";
 import { LineChart } from "echarts/charts";
@@ -116,6 +117,70 @@ function SpeedChart({ job, sampledSpeeds, t }: { job: ProgressJob; sampledSpeeds
   return <ReactECharts echarts={echarts} option={option} style={{ width: "100%", height: 30 }} opts={{ renderer: "svg" }} />;
 }
 
+export function TranscodeSpeedHistory({
+  samples,
+  t,
+}: {
+  samples: TranscodeJob["speed_history"];
+  t: Translate;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="transcoding-job-command" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>{t("transcoding.center.speedHistory")}</summary>
+      {open && (samples?.length ? <TranscodeSpeedHistoryChart samples={samples} t={t} /> : (
+        <p>{t("transcoding.center.noSpeedHistory")}</p>
+      ))}
+    </details>
+  );
+}
+
+function TranscodeSpeedHistoryChart({
+  samples,
+  t,
+}: {
+  samples: NonNullable<TranscodeJob["speed_history"]>;
+  t: Translate;
+}) {
+  const timeFormatter = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const tooltipTimeFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
+  const option = {
+    animation: false,
+    grid: { top: 14, right: 24, bottom: 34, left: 44 },
+    xAxis: {
+      type: "time",
+      splitNumber: 4,
+      axisLabel: { hideOverlap: true, formatter: (value: number) => timeFormatter.format(value) },
+    },
+    yAxis: {
+      type: "value",
+      min: 0,
+      axisLabel: { formatter: "{value}×" },
+    },
+    tooltip: {
+      trigger: "axis",
+      confine: true,
+      formatter: (params: { value: [number, number] }[]) => {
+        if (!params[0]) return "";
+        const [timestamp, speed] = params[0].value;
+        return `${tooltipTimeFormatter.format(timestamp)}<br />${speed.toLocaleString()}×`;
+      },
+    },
+    series: [{
+      type: "line",
+      data: samples.map(([timestamp, speed]) => [timestamp * 1000, speed]),
+      showSymbol: samples.length === 1,
+      lineStyle: { color: "#1b998b", width: 2 },
+      itemStyle: { color: "#1b998b" },
+    }],
+  };
+  return (
+    <div role="img" aria-label={t("transcoding.center.speedHistory")} className="transcoding-speed-history">
+      <ReactECharts echarts={echarts} option={option} style={{ width: "100%", height: 190 }} opts={{ renderer: "svg" }} />
+    </div>
+  );
+}
+
 export function TranscodeProgressSummary({
   job,
   sampledSpeeds = [],
@@ -148,9 +213,11 @@ export function TranscodeProgressSummary({
             <span>{t("transcoding.center.speedColumn")}</span>
           </div>
         </div>
-        <div className="transcoding-progress-chart">
-          <SpeedChart job={job} sampledSpeeds={sampledSpeeds} t={t} />
-        </div>
+        {compact ? (
+          <div className="transcoding-progress-chart">
+            <SpeedChart job={job} sampledSpeeds={sampledSpeeds} t={t} />
+          </div>
+        ) : null}
         <div className="transcoding-progress-meta">
           <span className="transcoding-progress-phase" title={job.phase_detail ?? phaseText}>{phaseText}</span>
           {transferText ? <span className="transcoding-progress-transfer">{transferText}</span> : null}

@@ -303,6 +303,7 @@ from backend.app.services.transcode_automation import (
     list_transcode_rules,
     preview_transcode_automation,
     record_transcode_automation_preview,
+    reset_transcode_job_automation,
     search_transcode_rule_assets,
     test_transcode_rule_draft,
     reorder_transcode_rules,
@@ -3568,6 +3569,17 @@ def transcode_job_detail(
 def transcode_job_delete(job_id: int, db: Session = Depends(get_db_session)) -> Response:
     try:
         delete_transcode_job(db, job_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(status_code=204)
+
+
+@router.delete("/transcode-jobs/{job_id}/automation-history", status_code=204)
+def transcode_job_reset_automation(job_id: int, db: Session = Depends(get_db_session)) -> Response:
+    try:
+        reset_transcode_job_automation(db, job_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

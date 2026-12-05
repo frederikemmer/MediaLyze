@@ -16899,6 +16899,32 @@ html[data-theme="dark"] {
   background-clip: content-box;
 }
 
+.transcoding-bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.transcoding-select-column {
+  width: 36px;
+}
+
+.transcoding-job-table .transcoding-select-cell {
+  text-align: center;
+  vertical-align: middle;
+}
+
+.transcoding-select-cell input {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
 .transcoding-job-table {
   width: 100%;
   min-width: 1050px;
@@ -17098,8 +17124,11 @@ html[data-theme="dark"] {
 .transcoding-hardware-dot.status-unavailable { background: #c45245; }
 
 .transcoding-progress-cell {
-  min-width: 280px;
   vertical-align: top;
+}
+
+.transcoding-job-table:not(.is-history) .transcoding-progress-cell {
+  min-width: 180px;
 }
 
 .transcoding-progress-summary {
@@ -17266,7 +17295,7 @@ html[data-theme="dark"] {
   flex-wrap: wrap;
 }
 
-.transcoding-actions-cell {
+.transcoding-job-table.is-active .transcoding-actions-cell {
   white-space: nowrap;
 }
 
@@ -17496,6 +17525,18 @@ html[data-theme="dark"] {
 .transcoding-detail-links svg {
   width: 14px;
   height: 14px;
+}
+
+.transcoding-job-disclosures {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.transcoding-speed-history {
+  margin-top: 8px;
+  border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
+  border-radius: 8px;
 }
 
 .transcoding-job-command {

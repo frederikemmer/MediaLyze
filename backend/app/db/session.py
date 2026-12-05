@@ -360,6 +360,8 @@ SQLITE_ADDITIVE_COLUMNS: dict[str, dict[str, str]] = {
         "prevent_output_growth": "ALTER TABLE transcode_rules ADD COLUMN prevent_output_growth BOOLEAN NOT NULL DEFAULT 0",
     },
     "transcode_jobs": {
+        "speed_history": "ALTER TABLE transcode_jobs ADD COLUMN speed_history JSON",
+        "result_size_bytes": "ALTER TABLE transcode_jobs ADD COLUMN result_size_bytes INTEGER",
         "profile_id": "ALTER TABLE transcode_jobs ADD COLUMN profile_id INTEGER REFERENCES transcode_profiles(id) ON DELETE SET NULL",
         "profile_version": "ALTER TABLE transcode_jobs ADD COLUMN profile_version INTEGER",
         "rule_id": "ALTER TABLE transcode_jobs ADD COLUMN rule_id INTEGER REFERENCES transcode_rules(id) ON DELETE SET NULL",

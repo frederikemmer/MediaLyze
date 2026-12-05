@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Select multiple transcodes for cancellation, retry, deletion, or automation-history reset. Failed transcodes can be evaluated again by their automation rule.
+
+- Show a compact live transcoding progress column and move the recorded speed history into expandable details for active and past jobs.
+
+- Show before-and-after file sizes in transcoding history in place of live ETA, elapsed time, and phase. History also uses a narrower, independently resizable progress column.
+
 - Original replacement supports output formatting presets and an optional replacement trash with configurable size and file-count limits.
 
 - Preset editors show linked automation rules and ask for confirmation before saving changes that affect them.

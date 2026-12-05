@@ -3536,6 +3536,27 @@ def _verify_job_paths(db: Session, job: TranscodeJob, source: Path, output: Path
         raise ValueError("Source and temporary output paths must be different")
 
 
+def record_transcode_speed(job: TranscodeJob, *, final: bool = False) -> None:
+    try:
+        speed = float((job.speed or "").strip().removesuffix("x"))
+    except ValueError:
+        return
+    if not isfinite(speed) or speed <= 0:
+        return
+
+    now = int(utc_now().timestamp())
+    history = job.speed_history or []
+    # Increase the interval as the run grows, thinning older points at capacity
+    # so the first sample and the full time range remain available.
+    max_samples = 96
+    interval = max(10, (now - history[0][0]) // max_samples) if history else 10
+    if history and (now <= history[-1][0] or (not final and now - history[-1][0] < interval)):
+        return
+    if len(history) >= max_samples:
+        history = history[::2]
+    job.speed_history = [*history, [now, speed]]
+
+
 def _update_progress(
     job: TranscodeJob,
     report: dict[str, str],
@@ -3651,6 +3672,7 @@ def execute_transcode_job(
                 report[key] = value
                 if key == "progress":
                     _update_progress(job, report, duration, frame_rate=frame_rate, elapsed=monotonic() - encode_started)
+                    record_transcode_speed(job, final=report.get("progress") == "end")
                     report.clear()
                 now = utc_now()
                 if (now - last_commit).total_seconds() >= 0.5 or key == "progress":
@@ -3665,7 +3687,8 @@ def execute_transcode_job(
         current_stat = source_path.stat()
         if current_stat.st_size != job.source_size_snapshot or current_stat.st_mtime != job.source_mtime_snapshot:
             raise ValueError("The source file changed while transcoding; the temporary result was discarded")
-        if not temporary_path.exists() or temporary_path.stat().st_size <= 0:
+        result_size = temporary_path.stat().st_size if temporary_path.exists() else 0
+        if result_size <= 0:
             raise RuntimeError("FFmpeg completed without producing a valid output file")
         enforce_automation_output_size(job, temporary_path)
         job.processing_phase = "validating_result"
@@ -3694,6 +3717,7 @@ def execute_transcode_job(
                 output_file_id=source.id if job.output_mode == "replace_original" and source is not None else None,
             )
             db.add(variant)
+            job.result_size_bytes = result_size
             job.status = JobStatus.completed
             job.processing_phase = "completed"
             job.phase_detail = None
@@ -3906,6 +3930,8 @@ def serialize_transcode_job(
     from backend.app.services.access_jobs import origin_for
     payload.origin = origin_for(job, "transcode")
     payload.status = job.status.value if hasattr(job.status, "value") else str(job.status)
+    if payload.status == "completed" and payload.result_size_bytes is None:
+        payload.result_size_bytes = job.result_transfer_total_bytes or None
     if source_file is not None:
         payload.source_video_codec = source_file.primary_video_codec
         payload.source_dynamic_range = source_file.primary_video_hdr_type
@@ -3927,6 +3953,18 @@ def _source_files_for_jobs(db: Session, jobs: list[TranscodeJob]) -> dict[int, T
 
 def _serialize_transcode_jobs(db: Session, jobs: list[TranscodeJob]) -> list[TranscodeJobRead]:
     source_files = _source_files_for_jobs(db, jobs)
+    legacy_result_ids = {
+        job.result_file_id for job in jobs
+        if job.status == JobStatus.completed and job.result_file_id is not None
+        and job.result_size_bytes is None and not job.result_transfer_total_bytes
+    }
+    legacy_result_sizes = {}
+    if legacy_result_ids:
+        legacy_result_sizes = dict(db.execute(
+            select(MediaFile.id, MediaFile.size_bytes).where(
+                MediaFile.id.in_(legacy_result_ids), MediaFile.scan_status == ScanStatus.ready,
+            )
+        ).tuples().all())
     member_ids = {job.target_member_id for job in jobs if job.target_member_id}
     member_names = {
         member.installation_id: member.display_name
@@ -3939,6 +3977,8 @@ def _serialize_transcode_jobs(db: Session, jobs: list[TranscodeJob]) -> list[Tra
     payloads: list[TranscodeJobRead] = []
     for job in jobs:
         payload = serialize_transcode_job(job, source_files.get(job.source_file_id))
+        if payload.status == "completed" and payload.result_size_bytes is None:
+            payload.result_size_bytes = legacy_result_sizes.get(job.result_file_id)
         if job.target_member_id:
             payload.target_member_name = member_names.get(job.target_member_id)
         payloads.append(payload)

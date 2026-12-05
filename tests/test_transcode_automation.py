@@ -9,8 +9,10 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.db.base import Base
 from backend.app.models.entities import (
+    JobStatus,
     MediaFile,
     TranscodeAutomationRecord,
+    TranscodeJob,
     TranscodePreset,
     TranscodeRule,
 )
@@ -558,6 +560,62 @@ def test_durable_record_skips_same_source_and_rule_version(tmp_path: Path) -> No
         )
         assert decision.status == "skipped"
         assert "already processed" in (decision.reason or "")
+
+
+def test_automation_reset_and_failed_job_allow_reevaluation(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(automation, "get_transcode_capabilities", lambda _settings: _capabilities())
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda _settings: _capabilities())
+    settings = _settings(tmp_path)
+    with _session_factory()() as db:
+        media_file = _media_file(db, tmp_path)
+        automation.ensure_builtin_transcode_presets(db)
+        db.commit()
+        preset = db.scalar(select(TranscodePreset).where(TranscodePreset.builtin_key == "compatibility"))
+        rule = automation.create_transcode_rule(db, TranscodeRuleCreate(
+            name="Reevaluate",
+            library_ids=[media_file.library_id],
+            profile_id=preset.id,
+            skip_previously_evaluated=True,
+        ))
+        automation.update_transcode_rule(db, rule.id, TranscodeRuleUpdate(enabled=True))
+        scope = TranscodeAutomationScope(rule_ids=[rule.id])
+
+        def queue():
+            decision = automation.preview_transcode_automation(db, settings, scope).items[0]
+            assert decision.status == "matched", decision.reason
+            run = automation.create_transcode_automation_run(db, scope)
+            assert automation._queue_decision(
+                db, settings, decision, run_id=run.id, retry_failed=False, trigger="manual",
+            ) == "queued"
+            record = db.scalar(select(TranscodeAutomationRecord))
+            return db.get(TranscodeJob, record.transcode_job_id), run
+
+        completed, _ = queue()
+        with pytest.raises(ValueError, match="active"):
+            automation.reset_transcode_job_automation(db, completed.id)
+        completed.status = JobStatus.completed
+        automation.finalize_transcode_automation_record(db, completed)
+        assert automation.preview_transcode_automation(db, settings, scope).skipped == 1
+        record = db.scalar(select(TranscodeAutomationRecord))
+        record.status = "failed"
+        db.commit()
+        assert automation.preview_transcode_automation(db, settings, scope).matched == 1
+        record.status = "completed"
+        db.commit()
+
+        automation.reset_transcode_job_automation(db, completed.id)
+        automation.reset_transcode_job_automation(db, completed.id)
+        assert db.get(TranscodeJob, completed.id).status == JobStatus.completed
+
+        failed, run = queue()
+        failed.status = JobStatus.failed
+        failed.error = "FFmpeg failed"
+        automation.finalize_transcode_automation_record(db, failed)
+        automation.finalize_transcode_automation_record(db, failed)
+        assert db.scalar(select(TranscodeAutomationRecord)) is None
+        assert automation.get_transcode_automation_run(db, run.id).failed == 1
+        assert db.get(TranscodeJob, failed.id).error == "FFmpeg failed"
+        assert automation.preview_transcode_automation(db, settings, scope).matched == 1
 
 
 def test_preview_batches_profiles_and_existing_decisions(tmp_path: Path, monkeypatch) -> None:

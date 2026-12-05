@@ -5,7 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from sqlalchemy import case, func, or_, select, text, update
+from sqlalchemy import case, delete, func, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -1446,8 +1446,8 @@ def _record_skip_reason(record: TranscodeAutomationRecord, retry_failed: bool) -
         return "A matching automation job is already queued or running"
     if record.status == "completed":
         return "This source state was already processed by the same rule and profile version"
-    if record.status in {"failed", "canceled"} and not retry_failed:
-        return "A previous attempt failed or was canceled; use explicit retry to run it again"
+    if record.status == "canceled" and not retry_failed:
+        return "A previous attempt was canceled; use explicit retry to run it again"
     return None
 
 
@@ -2118,6 +2118,26 @@ def process_transcode_automation_run(
         db.close()
 
 
+def reset_transcode_job_automation(db: Session, job_id: int) -> None:
+    job = db.get(TranscodeJob, job_id)
+    if job is None:
+        raise LookupError("Transcoding job not found")
+    if job.status in {JobStatus.queued, JobStatus.running}:
+        raise ValueError("Cancel or finish the active transcoding job before resetting automation")
+    if job.rule_id is None:
+        raise ValueError("This transcoding job has no automation rule")
+    identity = TranscodeAutomationRecord.transcode_job_id == job.id
+    if job.source_file_id is not None:
+        identity = or_(identity, TranscodeAutomationRecord.source_file_id == job.source_file_id)
+    db.execute(delete(TranscodeAutomationRecord).where(
+        TranscodeAutomationRecord.library_id == job.library_id,
+        TranscodeAutomationRecord.rule_id == job.rule_id,
+        TranscodeAutomationRecord.status.not_in(("queued", "running")),
+        identity,
+    ))
+    db.commit()
+
+
 def finalize_transcode_automation_record(db: Session, job: TranscodeJob) -> None:
     record = db.scalar(
         select(TranscodeAutomationRecord).where(TranscodeAutomationRecord.transcode_job_id == job.id).limit(1)
@@ -2156,6 +2176,8 @@ def finalize_transcode_automation_record(db: Session, job: TranscodeJob) -> None
                 run.failed += 1
             else:
                 run.canceled += 1
+    if job.status == JobStatus.failed:
+        db.delete(record)
     db.commit()
 
 

@@ -10,7 +10,8 @@ export const TRANSCODING_COLUMN_KEYS = [
 ] as const;
 
 export type TranscodingColumnKey = typeof TRANSCODING_COLUMN_KEYS[number];
-export type TranscodingColumnWidths = Partial<Record<TranscodingColumnKey, number>>;
+export type TranscodingColumnWidthKey = TranscodingColumnKey | "historyProgress";
+export type TranscodingColumnWidths = Partial<Record<TranscodingColumnWidthKey, number>>;
 
 function normalizeTranscodingColumnWidths(payload: unknown): TranscodingColumnWidths {
   if (!payload || typeof payload !== "object") {
@@ -20,7 +21,7 @@ function normalizeTranscodingColumnWidths(payload: unknown): TranscodingColumnWi
   const candidate = payload as Record<string, unknown>;
   const normalized: TranscodingColumnWidths = {};
 
-  for (const key of TRANSCODING_COLUMN_KEYS) {
+  for (const key of [...TRANSCODING_COLUMN_KEYS, "historyProgress"] as const) {
     const rawValue = candidate[key];
     if (typeof rawValue !== "number" || !Number.isFinite(rawValue) || rawValue <= 0) {
       continue;

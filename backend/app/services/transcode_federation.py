@@ -3065,7 +3065,7 @@ def execute_remote_transcode_job(
 
     from backend.app.models.entities import MediaFile, TranscodeVariant
     from backend.app.services.transcoding import (
-        _publish_without_overwrite, enforce_automation_output_size, publish_transcode_replacement,
+        _publish_without_overwrite, enforce_automation_output_size, publish_transcode_replacement, record_transcode_speed,
     )
 
     db = SessionLocal()
@@ -3174,6 +3174,8 @@ def execute_remote_transcode_job(
             status = remote_attempt_status_from_origin(db, settings, job)
             _copy_remote_progress_to_job(job, status)
             remote_state = str(status.get("status") or "")
+            if remote_state in {"running", "result_ready"}:
+                record_transcode_speed(job, final=remote_state == "result_ready")
             if remote_state == "result_ready":
                 db.commit()
                 break
@@ -3274,6 +3276,7 @@ def execute_remote_transcode_job(
         db.commit()
         job.processing_phase = "publishing"
         result = Path(result_transfer.local_path)
+        result_size = result.stat().st_size
         replacement = (
             publish_transcode_replacement(db, settings, job, source, result)
             if job.output_mode == "replace_original" else nullcontext()
@@ -3296,6 +3299,7 @@ def execute_remote_transcode_job(
                     output_file_id=source.id if job.output_mode == "replace_original" else None,
                 )
                 db.add(variant)
+            job.result_size_bytes = result_size
             job.status = JobStatus.completed
             job.processing_phase = "completed"
             job.phase_detail = None

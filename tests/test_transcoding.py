@@ -1768,6 +1768,22 @@ def test_progress_without_time_or_frame_rate_remains_unknown() -> None:
     assert job.eta_seconds is None
 
 
+def test_transcode_speed_history_retains_whole_run_with_bounded_samples(monkeypatch) -> None:
+    start = transcoding.utc_now()
+    current = start
+    monkeypatch.setattr(transcoding, "utc_now", lambda: current)
+    job = TranscodeJob(speed="3.2x")
+    for seconds in range(1200):
+        current = start + timedelta(seconds=seconds)
+        transcoding.record_transcode_speed(job, final=seconds == 1199)
+
+    history = job.speed_history
+    assert len(history) <= 96
+    assert history[0] == [int(start.timestamp()), 3.2]
+    assert history[-1] == [int(current.timestamp()), 3.2]
+    assert all(later[0] - earlier[0] >= 10 for earlier, later in zip(history[:-2], history[1:-1]))
+
+
 @pytest.mark.parametrize("prevent_growth", [False, True])
 def test_successful_execution_publishes_variant_without_touching_source(monkeypatch, tmp_path, prevent_growth) -> None:
     import backend.app.models.access  # Register the job authority table for isolated test runs.
@@ -1846,6 +1862,11 @@ def test_successful_execution_publishes_variant_without_touching_source(monkeypa
             return
         assert completed.status == JobStatus.completed
         assert completed.progress_percent == 100
+        assert completed.result_size_bytes == len(b"transcoded-result")
+        history_job = transcoding.list_transcode_jobs(db).items[0]
+        assert history_job.source_size_snapshot == len(source_before)
+        assert history_job.speed_history and history_job.speed_history[0][1] > 0
+        assert history_job.result_size_bytes == completed.result_size_bytes
         assert variant is not None
         assert variant.analysis_status == "awaiting_analysis"
         analyzed_output = MediaFile(

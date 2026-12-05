@@ -28,10 +28,10 @@ import { getIdlePollInterval, usePageVisibility } from "../lib/page-visibility";
 import { TooltipTrigger } from "../components/TooltipTrigger";
 import {
   phaseForTranscodeJob,
-  parseTranscodeSpeed,
   transcodeProgressValue,
   transferForTranscodeJob,
   TranscodeProgressSummary,
+  TranscodeSpeedHistory,
 } from "../components/TranscodeProgressSummary";
 import { SlidingTogglePill } from "../components/SlidingTogglePill";
 import { useAppData } from "../lib/app-data";
@@ -41,18 +41,32 @@ import {
   type TranscodeHardwareDevice,
   type TranscodeJob,
 } from "../lib/api";
-import { formatCodecLabel, formatContainerLabel, formatDate, formatDuration } from "../lib/format";
+import { formatBytes, formatCodecLabel, formatContainerLabel, formatDate, formatDuration } from "../lib/format";
 import { formatHdrType } from "../lib/hdr";
 import {
   getTranscodingColumnWidths,
   saveTranscodingColumnWidths,
   type TranscodingColumnKey,
   type TranscodingColumnWidths,
+  type TranscodingColumnWidthKey,
 } from "../lib/transcoding-column-widths";
 
 const PRESET_KEYS = ["compatibility", "storage", "modern"] as const;
 type PresetKey = typeof PRESET_KEYS[number];
 type JobStatus = TranscodeJob["status"];
+type JobAction = "cancel" | "retry" | "delete" | "resetAutomation";
+
+const JOB_ACTIONS = ["cancel", "retry", "delete", "resetAutomation"] as const;
+
+function canApplyJobAction(job: TranscodeJob, action: JobAction): boolean {
+  const active = job.status === "queued" || job.status === "running";
+  switch (action) {
+    case "cancel": return active;
+    case "retry": return job.status === "failed" && job.source_file_id != null;
+    case "delete": return !active;
+    case "resetAutomation": return !active && job.rule_id != null;
+  }
+}
 type CenterTab = "active" | "history";
 type StatusFilter = "all" | JobStatus;
 type TargetFilter = "all" | PresetKey;
@@ -62,10 +76,10 @@ type SortableTranscodingColumnKey = Exclude<TranscodingColumnKey, "actions">;
 type TranscodingSortKey = "start_time" | SortableTranscodingColumnKey;
 
 const TRANSCODING_COLUMNS = [
-  { key: "file", labelKey: "transcoding.center.fileColumn", defaultWidth: "26%", minPx: 160, maxPx: 1400 },
+  { key: "file", labelKey: "transcoding.center.fileColumn", defaultWidth: "37%", minPx: 160, maxPx: 1400 },
   { key: "target", labelKey: "transcoding.center.targetColumn", defaultWidth: "17%", minPx: 110, maxPx: 960 },
   { key: "hardware", labelKey: "transcoding.center.hardwareColumn", defaultWidth: "18%", minPx: 120, maxPx: 960 },
-  { key: "progress", labelKey: "transcoding.center.progressColumn", defaultWidth: "33%", minPx: 280, maxPx: 1400 },
+  { key: "progress", labelKey: "transcoding.center.progressColumn", defaultWidth: "22%", minPx: 180, maxPx: 1400 },
   { key: "actions", labelKey: "transcoding.center.actionsColumn", defaultWidth: "6%", minPx: 100, maxPx: 400 },
 ] as const satisfies ReadonlyArray<{
   key: TranscodingColumnKey;
@@ -76,7 +90,7 @@ const TRANSCODING_COLUMNS = [
 }>;
 
 function transcodingColumnWidth(
-  column: typeof TRANSCODING_COLUMNS[number],
+  column: { defaultWidth: string; minPx: number; maxPx: number },
   overrideWidth: number | undefined,
 ): string {
   if (overrideWidth === undefined) {
@@ -287,36 +301,30 @@ function JobRow({
   job,
   libraryName,
   capabilities,
-  sampledSpeeds,
   expanded,
-  canceling,
-  retrying,
+  pending,
+  selected,
+  onSelect,
   onToggle,
-  onCancel,
-  onRetry,
-  deleting,
-  onDelete,
+  onAction,
   t,
 }: {
   job: TranscodeJob;
   libraryName: string;
   capabilities: TranscodeCapabilities | null;
-  sampledSpeeds: number[];
   expanded: boolean;
-  canceling: boolean;
-  retrying: boolean;
+  pending: JobAction | undefined;
+  selected: boolean;
+  onSelect: () => void;
   onToggle: () => void;
-  onCancel: () => void;
-  onRetry: () => void;
-  deleting: boolean;
-  onDelete: () => void;
+  onAction: (action: JobAction) => void;
   t: (key: string, options?: Record<string, unknown>) => string;
 }) {
   const target = targetForJob(job, t);
   const worker = workerForJob(job, t);
   const hardware = hardwareLabelForJob(job, capabilities, t);
   const videoTransform = videoTransformForJob(job, t);
-  const canCancel = job.status === "queued" || job.status === "running";
+  const canCancel = canApplyJobAction(job, "cancel");
   const completedPreviewPath = previewComparisonPath(job);
   const fileLabel = basename(job.source_path_snapshot);
   const statusText = statusLabel(job.status, t);
@@ -339,6 +347,14 @@ function JobRow({
         onClick={onToggle}
         onKeyDown={handleRowKeyDown}
       >
+        <td className="transcoding-select-cell" onClick={(event) => event.stopPropagation()}>
+          <input
+            type="checkbox"
+            aria-label={t("transcoding.center.selectJob", { filename: fileLabel })}
+            checked={selected}
+            onChange={onSelect}
+          />
+        </td>
         <td className="transcoding-file-cell">
           <span className={`transcoding-status-icon status-${job.status}`} title={statusText} aria-label={statusText}>
             <JobStatusIcon status={job.status} />
@@ -361,7 +377,11 @@ function JobRow({
           <span>{hardware.detail}</span>
         </td>
         <td className="transcoding-progress-cell">
-          <TranscodeProgressSummary job={job} sampledSpeeds={sampledSpeeds} t={t} />
+          {canCancel ? (
+            <TranscodeProgressSummary job={job} t={t} />
+          ) : (
+            <div className={`transcoding-progress-static status-${job.status}`}>{statusText}</div>
+          )}
         </td>
         <td className="transcoding-actions-cell">
           {canCancel ? (
@@ -370,10 +390,10 @@ function JobRow({
               className="secondary icon-only-button transcoding-job-action"
               aria-label={t("transcoding.center.cancelJob", { filename: fileLabel })}
               title={t("transcoding.center.cancelJob", { filename: fileLabel })}
-              disabled={canceling}
-              onClick={(event) => { event.stopPropagation(); onCancel(); }}
+              disabled={Boolean(pending)}
+              onClick={(event) => { event.stopPropagation(); onAction("cancel"); }}
             >
-              {canceling ? <LoaderCircle className="spin" aria-hidden="true" /> : <Square aria-hidden="true" />}
+              {pending === "cancel" ? <LoaderCircle className="spin" aria-hidden="true" /> : <Square aria-hidden="true" />}
             </button>
           ) : job.status === "failed" ? (
             <button
@@ -381,10 +401,10 @@ function JobRow({
               className="secondary icon-only-button transcoding-job-action"
               aria-label={t("transcoding.center.retryJob", { filename: fileLabel })}
               title={t("transcoding.center.retryJob", { filename: fileLabel })}
-              disabled={retrying || deleting || !job.source_file_id}
-              onClick={(event) => { event.stopPropagation(); onRetry(); }}
+              disabled={Boolean(pending) || !canApplyJobAction(job, "retry")}
+              onClick={(event) => { event.stopPropagation(); onAction("retry"); }}
             >
-              {retrying ? <LoaderCircle className="spin" aria-hidden="true" /> : <RotateCcw aria-hidden="true" />}
+              {pending === "retry" ? <LoaderCircle className="spin" aria-hidden="true" /> : <RotateCcw aria-hidden="true" />}
             </button>
           ) : null}
           {job.source_file_id ? (
@@ -398,20 +418,29 @@ function JobRow({
               <ExternalLink aria-hidden="true" />
             </Link>
           ) : null}
+          {canApplyJobAction(job, "resetAutomation") ? (
+            <button type="button" className="secondary icon-only-button transcoding-job-action"
+              aria-label={t("transcoding.center.resetAutomationJob", { filename: fileLabel })}
+              title={t("transcoding.center.resetAutomationJob", { filename: fileLabel })}
+              disabled={Boolean(pending)}
+              onClick={(event) => { event.stopPropagation(); onAction("resetAutomation"); }}>
+              {pending === "resetAutomation" ? <LoaderCircle className="spin" aria-hidden="true" /> : <History aria-hidden="true" />}
+            </button>
+          ) : null}
           {!canCancel ? (
             <button type="button" className="secondary icon-only-button transcoding-job-action"
               aria-label={t("transcoding.center.deleteJob", { filename: fileLabel })}
               title={t("transcoding.center.deleteJob", { filename: fileLabel })}
-              disabled={deleting || retrying}
-              onClick={(event) => { event.stopPropagation(); onDelete(); }}>
-              {deleting ? <LoaderCircle className="spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}
+              disabled={Boolean(pending)}
+              onClick={(event) => { event.stopPropagation(); onAction("delete"); }}>
+              {pending === "delete" ? <LoaderCircle className="spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}
             </button>
           ) : null}
         </td>
       </tr>
       {expanded ? (
         <tr className={`transcoding-job-detail-row status-${job.status}`}>
-          <td colSpan={TRANSCODING_COLUMNS.length}>
+          <td colSpan={TRANSCODING_COLUMNS.length + 1}>
             <div className="transcoding-job-detail-grid">
               <div className="transcoding-job-detail-path">
                 <div className="transcoding-job-paths">
@@ -441,11 +470,24 @@ function JobRow({
               <div className="transcoding-job-detail-time">
                 <dl className="transcoding-job-detail-list">
                   <div><dt>{t("transcoding.center.startTime")}</dt><dd>{job.started_at ? formatDate(job.started_at) : "—"}</dd></div>
-                  <div><dt>{t("transcoding.center.durationSoFar")}</dt><dd>{elapsed === null ? "—" : formatDuration(elapsed)}</dd></div>
-                  <div><dt>{t("transcoding.center.eta")}</dt><dd>{eta}</dd></div>
-                  <div><dt>{t("transcoding.federation.phase")}</dt><dd>{phaseForTranscodeJob(job, t)}</dd></div>
+                  {canCancel ? (
+                    <>
+                      <div><dt>{t("transcoding.center.durationSoFar")}</dt><dd>{elapsed === null ? "—" : formatDuration(elapsed)}</dd></div>
+                      <div><dt>{t("transcoding.center.eta")}</dt><dd>{eta}</dd></div>
+                      <div><dt>{t("transcoding.federation.phase")}</dt><dd>{phaseForTranscodeJob(job, t)}</dd></div>
+                    </>
+                  ) : (
+                    <div>
+                      <dt>{t("libraryStatistics.items.size")}</dt>
+                      <dd>
+                        {job.source_size_snapshot != null ? formatBytes(job.source_size_snapshot) : "—"}
+                        {" → "}
+                        {job.result_size_bytes != null ? formatBytes(job.result_size_bytes) : "—"}
+                      </dd>
+                    </div>
+                  )}
                   <div><dt>{t("transcoding.federation.target")}</dt><dd>{worker}</dd></div>
-                  {transferForTranscodeJob(job) ? <div><dt>{job.result_transfer_total_bytes ? t("transcoding.federation.resultTransfer") : t("transcoding.federation.sourceTransfer")}</dt><dd>{transferForTranscodeJob(job)}</dd></div> : null}
+                  {canCancel && transferForTranscodeJob(job) ? <div><dt>{job.result_transfer_total_bytes ? t("transcoding.federation.resultTransfer") : t("transcoding.federation.sourceTransfer")}</dt><dd>{transferForTranscodeJob(job)}</dd></div> : null}
                 </dl>
               </div>
               <div className="transcoding-job-detail-side">
@@ -458,10 +500,13 @@ function JobRow({
               </div>
             </div>
             <div className="transcoding-job-detail-footer">
-              <details className="transcoding-job-command">
-                <summary>{t("transcoding.center.log")}</summary>
-                <code>{job.ffmpeg_command || t("transcoding.center.noLog")}</code>
-              </details>
+              <div className="transcoding-job-disclosures">
+                <details className="transcoding-job-command">
+                  <summary>{t("transcoding.center.log")}</summary>
+                  <code>{job.ffmpeg_command || t("transcoding.center.noLog")}</code>
+                </details>
+                <TranscodeSpeedHistory samples={job.speed_history} t={t} />
+              </div>
               {job.result_file_id ? (
                 <div className="transcoding-detail-links">
                   <Link
@@ -694,14 +739,12 @@ export function TranscodingPage() {
   const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
   const [sortKey, setSortKey] = useState<TranscodingSortKey>("start_time");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
-  const [deletingIds, setDeletingIds] = useState<Set<number>>(new Set());
-  const [cancelingIds, setCancelingIds] = useState<Set<number>>(new Set());
-  const [retryingIds, setRetryingIds] = useState<Set<number>>(new Set());
+  const [selection, setSelection] = useState<Set<number>>(() => new Set());
+  const [pendingActions, setPendingActions] = useState<Map<number, JobAction>>(() => new Map());
+  const pendingActionsRef = useRef(new Map<number, JobAction>());
   const [error, setError] = useState<string | null>(null);
   const [capabilitiesError, setCapabilitiesError] = useState<string | null>(null);
   const [columnWidthOverrides, setColumnWidthOverrides] = useState<TranscodingColumnWidths>(() => getTranscodingColumnWidths());
-  const [, setSpeedRevision] = useState(0);
-  const speedHistoryRef = useRef<Map<number, number[]>>(new Map());
   const refreshInFlightRef = useRef(false);
   const isPageVisible = usePageVisibility();
   const previousActiveIdsRef = useRef<Set<number>>(new Set());
@@ -709,7 +752,7 @@ export function TranscodingPage() {
   const historyCheckedAtRef = useRef(0);
   const headerCellRefs = useRef<Partial<Record<TranscodingColumnKey, HTMLTableCellElement | null>>>({});
   const resizeStateRef = useRef<{
-    columnKey: TranscodingColumnKey;
+    columnKey: TranscodingColumnWidthKey;
     startX: number;
     startWidth: number;
     minPx: number;
@@ -775,18 +818,6 @@ export function TranscodingPage() {
     return () => { disposed = true; };
   }, []);
 
-  useEffect(() => {
-    let changed = false;
-    for (const job of activeJobs) {
-      const value = parseTranscodeSpeed(job.speed);
-      if (value === null) continue;
-      const current = speedHistoryRef.current.get(job.id) ?? [];
-      speedHistoryRef.current.set(job.id, [...current, value].slice(-36));
-      changed = true;
-    }
-    if (changed) setSpeedRevision((value) => value + 1);
-  }, [activeJobs]);
-
   const libraryMap = useMemo(() => new Map(libraries.map((library) => [library.id, library.name])), [libraries]);
   const allJobs = useMemo(() => {
     const byId = new Map<number, TranscodeJob>();
@@ -812,6 +843,13 @@ export function TranscodingPage() {
       .sort((left, right) => compareTranscodingJobs(left, right, sortKey, sortDirection, capabilities, t));
   }, [activeJobs, allJobs, capabilities, hardwareFilter, search, sortDirection, sortKey, statusFilter, t, tab, targetFilter]);
 
+  const selectedJobs = visibleJobs.filter((job) => selection.has(job.id));
+  const allVisibleSelected = visibleJobs.length > 0 && selectedJobs.length === visibleJobs.length;
+
+  useEffect(() => {
+    setSelection(new Set());
+  }, [tab, search, statusFilter, targetFilter, hardwareFilter]);
+
   const cpuParallelJobs = appSettings.transcoding?.cpu_parallel_jobs;
   const cpuCapacity = typeof cpuParallelJobs === "number" ? cpuParallelJobs : null;
   const gpuCapacity = appSettings.transcoding?.gpu_parallel_jobs_per_device ?? 1;
@@ -832,18 +870,29 @@ export function TranscodingPage() {
     setSortDirection(nextKey === "progress" ? "desc" : "asc");
   }
 
+  const columns = TRANSCODING_COLUMNS.map((column) => {
+    const historyProgress = tab === "history" && column.key === "progress";
+    const widthKey: TranscodingColumnWidthKey = historyProgress ? "historyProgress" : column.key;
+    return {
+      ...column,
+      widthKey,
+      defaultWidth: historyProgress ? "130px" : tab === "history" && column.key === "file" ? "auto" : column.defaultWidth,
+      minPx: historyProgress ? 100 : column.minPx,
+    };
+  });
+
   function beginColumnResize(columnKey: TranscodingColumnKey, event: ReactPointerEvent<HTMLButtonElement>) {
     event.preventDefault();
     event.stopPropagation();
 
-    const column = TRANSCODING_COLUMNS.find((candidate) => candidate.key === columnKey);
+    const column = columns.find((candidate) => candidate.key === columnKey);
     const headerCell = headerCellRefs.current[columnKey];
     if (!column || !headerCell) {
       return;
     }
 
     resizeStateRef.current = {
-      columnKey,
+      columnKey: column.widthKey,
       startX: event.clientX,
       startWidth: headerCell.getBoundingClientRect().width,
       minPx: column.minPx,
@@ -852,7 +901,7 @@ export function TranscodingPage() {
     document.body.classList.add("is-column-resizing");
   }
 
-  function resetColumnWidth(columnKey: TranscodingColumnKey) {
+  function resetColumnWidth(columnKey: TranscodingColumnWidthKey) {
     setColumnWidthOverrides((current) => {
       if (!(columnKey in current)) {
         return current;
@@ -910,55 +959,92 @@ export function TranscodingPage() {
     notifications.notify({ type, message: t(`notifications.actions.transcoding.${key}`, { defaultValue: fallback }), topicKey: `transcode:${jobId}`, source: { area: "transcoding", href: "/transcoding", label: t("notifications.actions.transcoding.openCenter", { defaultValue: "Open transcoding" }) } });
   }
 
-  async function deleteJob(job: TranscodeJob) {
-    if (!window.confirm(t("transcoding.center.deleteJobConfirm", { filename: basename(job.source_path_snapshot) }))) return;
-    setDeletingIds((current) => new Set(current).add(job.id));
-    try {
-      await api.deleteTranscodeJob(job.id);
-      feedback("success", "deleted", "The job was removed from history.", job.id);
-      setHistoryJobs((current) => current.filter((item) => item.id !== job.id));
-      setExpandedJobId((current) => current === job.id ? null : current);
-      if (await refreshJobs(true) === false) feedback("warning", "refreshFailed", "The action succeeded, but the job list could not be refreshed.", job.id);
-    } catch {
-      feedback("error", "actionFailed", "The transcoding action failed.", job.id);
-    } finally {
-      setDeletingIds((current) => { const next = new Set(current); next.delete(job.id); return next; });
-    }
+  function toggleJobSelection(id: number) {
+    setSelection((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   }
 
-  async function cancelJob(job: TranscodeJob) {
-    setCancelingIds((current) => new Set(current).add(job.id));
-    try {
-      await api.cancelTranscodeJob(job.id);
-      feedback("info", "cancelRequested", "Cancellation was requested.", job.id);
-      if (await refreshJobs(true) === false) feedback("warning", "refreshFailed", "The action succeeded, but the job list could not be refreshed.", job.id);
-    } catch {
-      feedback("error", "actionFailed", "The transcoding action failed.", job.id);
-    } finally {
-      setCancelingIds((current) => {
-        const next = new Set(current);
-        next.delete(job.id);
-        return next;
-      });
+  async function applyJobAction(action: JobAction, candidates: TranscodeJob[], bulk = false) {
+    const jobs = candidates.filter((job) => canApplyJobAction(job, action) && !pendingActionsRef.current.has(job.id));
+    if (jobs.length === 0) return;
+    if (action === "delete" || action === "resetAutomation") {
+      const confirmKey = action === "delete"
+        ? (bulk ? "deleteSelectedConfirm" : "deleteJobConfirm")
+        : (bulk ? "resetAutomationSelectedConfirm" : "resetAutomationJobConfirm");
+      if (!window.confirm(t(`transcoding.center.${confirmKey}`, {
+        count: jobs.length, filename: basename(jobs[0].source_path_snapshot),
+      }))) return;
     }
-  }
+    for (const job of jobs) pendingActionsRef.current.set(job.id, action);
+    setPendingActions(new Map(pendingActionsRef.current));
 
-  async function retryJob(job: TranscodeJob) {
-    if (!job.source_file_id) return;
-    setRetryingIds((current) => new Set(current).add(job.id));
+    const succeeded = new Set<number>();
     try {
-      const started = await api.startFileTranscode(job.source_file_id, job.plan);
-      trackExplicitJobStart({ kind: "transcode", job: started });
-      feedback("info", "retryAccepted", "The retry was accepted.", job.id);
-      if (await refreshJobs(true) === false) feedback("warning", "refreshFailed", "The action succeeded, but the job list could not be refreshed.", job.id);
-    } catch {
-      feedback("error", "actionFailed", "The transcoding action failed.", job.id);
+      for (const job of jobs) {
+        try {
+          switch (action) {
+            case "delete":
+              await api.deleteTranscodeJob(job.id);
+              break;
+            case "cancel":
+              await api.cancelTranscodeJob(job.id);
+              break;
+            case "retry": {
+              const started = await api.startFileTranscode(job.source_file_id!, job.plan);
+              trackExplicitJobStart({ kind: "transcode", job: started });
+              break;
+            }
+            case "resetAutomation":
+              await api.resetTranscodeJobAutomation(job.id);
+              break;
+          }
+          succeeded.add(job.id);
+        } catch {
+          // Other jobs in the selection can still succeed independently.
+        }
+      }
+
+      if (action === "delete" && succeeded.size) {
+        setHistoryJobs((current) => current.filter((job) => !succeeded.has(job.id)));
+        setExpandedJobId((current) => current !== null && succeeded.has(current) ? null : current);
+      }
+      setSelection((current) => new Set([...current].filter((id) => !succeeded.has(id))));
+
+      if (bulk) {
+        const failed = jobs.length - succeeded.size;
+        notifications.notify({
+          type: failed ? (succeeded.size ? "warning" : "error") : "success",
+          message: t("transcoding.center.bulkResult", { succeeded: succeeded.size, failed }),
+          topicKey: "transcode:bulk",
+          source: { area: "transcoding", href: "/transcoding", label: t("transcoding.center.title") },
+        });
+      } else if (succeeded.size) {
+        switch (action) {
+          case "delete": feedback("success", "deleted", "The job was removed from history.", jobs[0].id); break;
+          case "cancel": feedback("info", "cancelRequested", "Cancellation was requested.", jobs[0].id); break;
+          case "retry": feedback("info", "retryAccepted", "The retry was accepted.", jobs[0].id); break;
+          case "resetAutomation":
+            notifications.notify({
+              type: "success",
+              message: t("transcoding.center.resetAutomationDone"),
+              topicKey: `transcode:${jobs[0].id}`,
+              source: { area: "transcoding", href: "/transcoding", label: t("transcoding.center.title") },
+            });
+            break;
+        }
+      } else {
+        feedback("error", "actionFailed", "The transcoding action failed.", jobs[0].id);
+      }
+      if (succeeded.size && action !== "resetAutomation" && await refreshJobs(true) === false) {
+        feedback("warning", "refreshFailed", "The action succeeded, but the job list could not be refreshed.", jobs[0].id);
+      }
     } finally {
-      setRetryingIds((current) => {
-        const next = new Set(current);
-        next.delete(job.id);
-        return next;
-      });
+      for (const job of jobs) pendingActionsRef.current.delete(job.id);
+      setPendingActions(new Map(pendingActionsRef.current));
     }
   }
 
@@ -1022,26 +1108,53 @@ export function TranscodingPage() {
         </div>
 
         {error ? <div className="alert" role="alert">{error}</div> : null}
+        {selectedJobs.length > 0 ? (
+          <div className="transcoding-bulk-actions" role="group" aria-label={t("transcoding.center.bulkActions")}>
+            <span>{t("transcoding.center.selectedJobs", { count: selectedJobs.length })}</span>
+            {JOB_ACTIONS.filter((action) => selectedJobs.some((job) => canApplyJobAction(job, action))).map((action) => (
+              <button
+                key={action}
+                type="button"
+                className="secondary"
+                disabled={!selectedJobs.some((job) => canApplyJobAction(job, action) && !pendingActions.has(job.id))}
+                onClick={() => void applyJobAction(action, selectedJobs, true)}
+              >
+                {t(`transcoding.center.bulk.${action}`)}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <div className="transcoding-table-scroll">
-          <table className="transcoding-job-table">
+          <table className={`transcoding-job-table is-${tab}`}>
             <colgroup>
-              {TRANSCODING_COLUMNS.map((column) => (
+              <col className="transcoding-select-column" />
+              {columns.map((column) => (
                 <col
                   key={column.key}
-                  style={{ width: transcodingColumnWidth(column, columnWidthOverrides[column.key]) }}
+                  style={{ width: transcodingColumnWidth(column, columnWidthOverrides[column.widthKey]) }}
                 />
               ))}
             </colgroup>
             <thead>
               <tr>
-                {TRANSCODING_COLUMNS.map((column) => (
+                <th scope="col" className="transcoding-select-cell">
+                  <input
+                    type="checkbox"
+                    aria-label={t("transcoding.center.selectVisibleJobs")}
+                    checked={allVisibleSelected}
+                    disabled={visibleJobs.length === 0}
+                    ref={(element) => { if (element) element.indeterminate = selectedJobs.length > 0 && !allVisibleSelected; }}
+                    onChange={() => setSelection(allVisibleSelected ? new Set() : new Set(visibleJobs.map((job) => job.id)))}
+                  />
+                </th>
+                {columns.map((column) => (
                   <th
                     key={column.key}
                     aria-sort={isSortableTranscodingColumnKey(column.key) ? ariaSortValue(sortKey === column.key, sortDirection) : undefined}
                     ref={(element) => {
                       headerCellRefs.current[column.key] = element;
                     }}
-                    style={{ width: transcodingColumnWidth(column, columnWidthOverrides[column.key]) }}
+                    style={{ width: transcodingColumnWidth(column, columnWidthOverrides[column.widthKey]) }}
                   >
                     {isSortableTranscodingColumnKey(column.key) ? (
                       <button type="button" className="column-sort" onClick={() => updateSort(column.key as SortableTranscodingColumnKey)}>
@@ -1057,7 +1170,7 @@ export function TranscodingPage() {
                       className="column-resize-handle"
                       aria-label={t("libraryDetail.resizeColumnAria", { column: t(column.labelKey) })}
                       onPointerDown={(event) => beginColumnResize(column.key, event)}
-                      onDoubleClick={() => resetColumnWidth(column.key)}
+                      onDoubleClick={() => resetColumnWidth(column.widthKey)}
                     />
                   </th>
                 ))}
@@ -1070,19 +1183,16 @@ export function TranscodingPage() {
                   job={job}
                   libraryName={libraryMap.get(job.library_id) ?? t("transcoding.center.libraryFallback", { id: job.library_id })}
                   capabilities={capabilities}
-                  sampledSpeeds={speedHistoryRef.current.get(job.id) ?? []}
                   expanded={expandedJobId === job.id}
-                  canceling={cancelingIds.has(job.id)}
-                  retrying={retryingIds.has(job.id)}
-                  deleting={deletingIds.has(job.id)}
-                  onDelete={() => void deleteJob(job)}
+                  pending={pendingActions.get(job.id)}
+                  selected={selection.has(job.id)}
+                  onSelect={() => toggleJobSelection(job.id)}
                   onToggle={() => setExpandedJobId((current) => (current === job.id ? null : job.id))}
-                  onCancel={() => void cancelJob(job)}
-                  onRetry={() => void retryJob(job)}
+                  onAction={(action) => void applyJobAction(action, [job])}
                   t={t}
                 />
               ))}
-              {visibleJobs.length === 0 ? <tr><td colSpan={TRANSCODING_COLUMNS.length}><div className="transcoding-empty-state"><HardDrive aria-hidden="true" /><strong>{tab === "active" ? t("transcoding.center.noActiveJobs") : t("transcoding.center.noHistory")}</strong><span>{t("transcoding.center.noJobsHint")}</span></div></td></tr> : null}
+              {visibleJobs.length === 0 ? <tr><td colSpan={TRANSCODING_COLUMNS.length + 1}><div className="transcoding-empty-state"><HardDrive aria-hidden="true" /><strong>{tab === "active" ? t("transcoding.center.noActiveJobs") : t("transcoding.center.noHistory")}</strong><span>{t("transcoding.center.noJobsHint")}</span></div></td></tr> : null}
             </tbody>
           </table>
         </div>

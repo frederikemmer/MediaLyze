@@ -1865,6 +1865,9 @@ export type TranscodeJob = {
   source_file_id: number | null;
   source_video_codec?: string | null;
   source_dynamic_range?: string | null;
+  source_size_snapshot?: number | null;
+  result_size_bytes?: number | null;
+  speed_history?: [number, number][] | null;
   result_file_id: number | null;
   status: "queued" | "running" | "completed" | "canceled" | "failed";
   profile: string;
@@ -3117,6 +3120,8 @@ export const api = {
   },
   transcodeJob: (id: string | number) => request<TranscodeJob>(`/transcode-jobs/${id}`),
   deleteTranscodeJob: (id: string | number) => request<void>(`/transcode-jobs/${id}`, { method: "DELETE" }),
+  resetTranscodeJobAutomation: (id: string | number) =>
+    request<void>(`/transcode-jobs/${id}/automation-history`, { method: "DELETE" }),
   cancelTranscodeJob: (id: string | number) =>
     request<TranscodeJob>(`/transcode-jobs/${id}/cancel`, { method: "POST" }),
   browse: (path = ".", scope?: { context: "create" | "edit"; libraryId?: number }) => request<BrowseResponse>(`/browse?path=${encodeURIComponent(path)}${scope ? `&context=${scope.context}${scope.libraryId !== undefined ? `&library_id=${scope.libraryId}` : ""}` : ""}`),

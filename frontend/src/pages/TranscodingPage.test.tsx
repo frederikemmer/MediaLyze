@@ -157,7 +157,7 @@ beforeEach(() => {
   notifyMock.mockClear();
   vi.spyOn(api, "activeTranscodeJobs").mockResolvedValue({
     items: [
-      createJob(1, { started_at: "2026-09-07T12:20:00Z", updated_at: "2026-09-07T12:29:00Z" }),
+      createJob(1, { started_at: "2026-09-07T12:20:00Z", updated_at: "2026-09-07T12:29:00Z", speed_history: [[1788783600, 3.2], [1788783610, 4]] }),
       createJob(2, {
         status: "queued",
         created_at: "2026-09-07T12:10:00Z",
@@ -171,7 +171,7 @@ beforeEach(() => {
     ],
     total: 2,
   });
-  vi.spyOn(api, "transcodeJobs").mockResolvedValue({ items: [createJob(3, { status: "completed", result_file_id: 33, progress_percent: 100, speed: null, eta_seconds: null, finished_at: "2026-09-07T12:40:00Z" })], total: 1 });
+  vi.spyOn(api, "transcodeJobs").mockResolvedValue({ items: [createJob(3, { status: "completed", result_file_id: 33, source_size_snapshot: 2 * 1024 ** 3, result_size_bytes: 1024 ** 3, speed_history: [[1788783600, 2.5], [1788783610, 3]], progress_percent: 100, speed: null, eta_seconds: null, finished_at: "2026-09-07T12:40:00Z" })], total: 1 });
   vi.spyOn(api, "transcodeCapabilities").mockResolvedValue(capabilities);
 });
 
@@ -196,7 +196,7 @@ describe("TranscodingPage", () => {
     expect(within(viewToggle).getByRole("tab", { name: /Active/ })).toHaveAttribute("aria-pressed", "true");
     expect(within(viewToggle).getByRole("tab", { name: /History/ })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("button", { name: "Reset filters" })).toHaveClass("icon-button", "icon-button-borderless", "icon-button-static");
-    expect(screen.getAllByRole("columnheader")).toHaveLength(5);
+    expect(screen.getAllByRole("columnheader")).toHaveLength(6);
     expect(screen.getByText("Naturefilm-1.mkv")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Naturefilm-1.mkv" })).not.toBeInTheDocument();
     expect(screen.getAllByText("NVIDIA RTX 3080").length).toBeGreaterThan(0);
@@ -241,10 +241,13 @@ describe("TranscodingPage", () => {
     expect(screen.queryByText("Speed · last samples")).not.toBeInTheDocument();
     expect(screen.queryByText("Samples are collected while this page is open")).not.toBeInTheDocument();
     expect(screen.queryByText("/media/movies/Naturefilm-1.mkv")).not.toBeInTheDocument();
-    expect(screen.getAllByTestId("echarts-react").length).toBeGreaterThan(0);
-    const statusChart = screen.getAllByTestId("echarts-react").find((chart) => chart.getAttribute("data-tooltip-confine") === "true");
-    expect(statusChart?.getAttribute("data-tooltip")).toMatch(/^3[,.]2×$/);
-    expect(statusChart).toHaveAttribute("data-tooltip-render-mode", "html");
+    expect(within(progressCell!).queryByTestId("echarts-react")).not.toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Speed history" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Speed history"));
+    const speedHistory = await screen.findByRole("img", { name: "Speed history" });
+    expect(within(speedHistory).getByTestId("echarts-react")).toHaveAttribute(
+      "data-points", "[[1788783600000,3.2],[1788783610000,4]]",
+    );
   });
 
   it("opens the clicked row and keeps the previous row closed", async () => {
@@ -300,6 +303,54 @@ describe("TranscodingPage", () => {
 
     fireEvent.click(screen.getByTestId("transcode-job-3"));
     expect(screen.getAllByRole("link", { name: "Open synchronized preview" })).toHaveLength(2);
+    expect(screen.getByText("File size")).toBeInTheDocument();
+    expect(screen.getByText("2.0 GB → 1.0 GB")).toBeInTheDocument();
+    expect(screen.queryByText("Duration so far")).not.toBeInTheDocument();
+    expect(screen.queryByText("ETA")).not.toBeInTheDocument();
+    expect(screen.queryByText("Phase")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Speed history"));
+    const speedHistory = await screen.findByRole("img", { name: "Speed history" });
+    expect(within(speedHistory).getByTestId("echarts-react")).toHaveAttribute(
+      "data-points", "[[1788783600000,2.5],[1788783610000,3]]",
+    );
+  });
+
+  it("offers only applicable bulk actions and keeps failed selections", async () => {
+    vi.mocked(api.transcodeJobs).mockResolvedValue({
+      total: 3,
+      items: [
+        createJob(3, { status: "completed", rule_id: 7 }),
+        createJob(4, { status: "failed" }),
+        createJob(5, { status: "failed" }),
+      ],
+    });
+    const retry = vi.spyOn(api, "startFileTranscode")
+      .mockResolvedValueOnce(createJob(6, { status: "queued" }))
+      .mockRejectedValueOnce(new Error("Blocked"));
+    const reset = vi.spyOn(api, "resetTranscodeJobAutomation").mockResolvedValue(undefined);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("tab", { name: /History/ }));
+    const selectAll = await screen.findByRole("checkbox", { name: "Select all visible jobs" });
+    expect(screen.queryByRole("group", { name: "Selected job actions" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Naturefilm-3.mkv" }));
+    expect(screen.getByTestId("transcode-job-3")).toHaveAttribute("aria-expanded", "false");
+    expect(selectAll).toBePartiallyChecked();
+    const actions = screen.getByRole("group", { name: "Selected job actions" });
+    expect(within(actions).queryByRole("button", { name: "Retry selected" })).not.toBeInTheDocument();
+    fireEvent.click(within(actions).getByRole("button", { name: "Reset automation" }));
+    await waitFor(() => expect(reset).toHaveBeenCalledWith(3));
+    await waitFor(() => expect(actions).not.toBeInTheDocument());
+
+    fireEvent.click(selectAll);
+    expect(selectAll).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Retry selected" }));
+    await waitFor(() => expect(retry).toHaveBeenCalledTimes(2));
+    expect(retry).not.toHaveBeenCalledWith(3, expect.anything());
+    await waitFor(() => expect(screen.getByText("2 selected")).toBeInTheDocument());
+    expect(screen.getByRole("checkbox", { name: "Select Naturefilm-3.mkv" })).toBeChecked();
+    expect(selectAll).toBePartiallyChecked();
   });
 
   it("offers deletion only for past runs and keeps history when confirmation is declined", async () => {
@@ -384,6 +435,27 @@ describe("TranscodingPage", () => {
     await waitFor(() =>
       expect(window.localStorage.getItem(TRANSCODING_COLUMN_WIDTHS_STORAGE_KEY)).toContain("\"file\":420"),
     );
+  });
+
+  it("lets history use a narrower progress column than active jobs", async () => {
+    window.localStorage.setItem(TRANSCODING_COLUMN_WIDTHS_STORAGE_KEY, JSON.stringify({ progress: 340 }));
+    renderPage();
+
+    const progressHeader = await screen.findByRole("columnheader", { name: /Progress/ });
+    expect(progressHeader).toHaveStyle({ width: "340px" });
+    fireEvent.click(screen.getByRole("tab", { name: /History/ }));
+    expect(progressHeader).toHaveStyle({ width: "130px" });
+    vi.spyOn(progressHeader, "getBoundingClientRect").mockReturnValue({ width: 130 } as DOMRect);
+
+    fireEvent.pointerDown(within(progressHeader).getByRole("button", { name: "Resize column Progress" }), { clientX: 130 });
+    fireEvent.pointerMove(window, { clientX: 20 });
+    fireEvent.pointerUp(window);
+    expect(progressHeader).toHaveStyle({ width: "100px" });
+    expect(JSON.parse(window.localStorage.getItem(TRANSCODING_COLUMN_WIDTHS_STORAGE_KEY)!))
+      .toEqual({ progress: 340, historyProgress: 100 });
+
+    fireEvent.click(screen.getByRole("tab", { name: /Active/ }));
+    expect(progressHeader).toHaveStyle({ width: "340px" });
   });
 
   it("cancels an active job through the existing runtime endpoint", async () => {

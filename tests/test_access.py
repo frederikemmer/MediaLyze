@@ -1313,6 +1313,10 @@ def test_guest_cancellation_requires_other_right_across_sessions_and_job_origins
         assert post(guest, "/api/auth/guest").status_code == 200
         assert guest.get(f"/api/transcode-jobs/{ids[0]}").status_code == 200
         assert post(guest, f"/api/transcode-jobs/{ids[0]}/cancel").status_code == 404
+    for job_id in ids:
+        route = f"/api/transcode-jobs/{job_id}/automation-history"
+        assert post(guest, route, method="delete").status_code == 404
+        assert post(owner, route, method="delete").status_code == 409
     assert calls == []
     with factory() as db:
         assert db.get(TranscodeJob, ids[0]).status == JobStatus.queued

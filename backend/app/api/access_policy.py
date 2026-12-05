@@ -367,7 +367,7 @@ def authorize(request, db, principal, name, params, body):
             require("library.read", selected_library)
             require("transcode.view", selected_library)
         return  # SQL scopes by transcode.view before totals and pagination.
-    if name in {"transcode_job_detail", "transcode_job_delete", "transcode_job_cancel"}:
+    if name in {"transcode_job_detail", "transcode_job_delete", "transcode_job_cancel", "transcode_job_reset_automation"}:
         from backend.app.models.entities import TranscodeJob
         from backend.app.models.access import JobAuthority
 
@@ -376,7 +376,7 @@ def authorize(request, db, principal, name, params, body):
             fail(404, "Not found")
         require("library.read", job.library_id)
         require("transcode.view", job.library_id)
-        if name == "transcode_job_delete":
+        if name in {"transcode_job_delete", "transcode_job_reset_automation"}:
             require("transcode.clean", job.library_id)
         if name == "transcode_job_cancel":
             provenance = db.get(JobAuthority, f"transcode:{job.id}")
