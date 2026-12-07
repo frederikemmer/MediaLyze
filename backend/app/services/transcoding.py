@@ -2036,7 +2036,10 @@ def _render_metadata_template(
 
 def render_output_filename(media_file: MediaFile, plan: TranscodePlan, *, resolution_categories=None) -> str:
     suffix = f".{plan.container}"
-    source_stem = Path(media_file.filename).stem
+    source_name = Path(media_file.filename)
+    if plan.filename_keep_original:
+        return source_name.with_suffix(suffix).name
+    source_stem = source_name.stem
     if not plan.filename_format_enabled:
         return f"{_sanitize_filename(source_stem, suffix=suffix)}{suffix}"
     template = _effective_filename_template(plan)

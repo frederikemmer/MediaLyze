@@ -2012,6 +2012,7 @@
       "folderPreset": "Шаблон папки",
       "formattingPresetUnavailable": "Вибраний шаблон недоступний",
       "defaultFormatting": "Стандартне форматування",
+      "keepOriginalName": {"filename": "Зберегти початкову назву файлу", "folder": "Зберегти початкову назву папки"},
       "duplicateRule": "Дублювати правило",
       "logic": "Логіка",
       "exactlyOne": "Рівно одна умова виконується (XOR)",

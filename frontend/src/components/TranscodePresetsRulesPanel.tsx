@@ -55,6 +55,8 @@ type RuleDraft = {
   output_mode: TranscodeRule["output_mode"];
   output_subfolder: string;
   filename_preset_id: number | null;
+  filename_keep_original: boolean;
+  folder_keep_original: boolean;
   folder_preset_id: number | null;
   prevent_output_growth: boolean;
   skip_previously_evaluated: boolean;
@@ -270,6 +272,8 @@ function ruleDraftFrom(rule: TranscodeRule): RuleDraft {
     output_mode: rule.output_mode,
     output_subfolder: rule.output_subfolder,
     filename_preset_id: rule.filename_preset_id ?? null,
+    filename_keep_original: rule.filename_keep_original ?? false,
+    folder_keep_original: rule.folder_keep_original ?? false,
     folder_preset_id: rule.folder_preset_id ?? null,
     prevent_output_growth: rule.prevent_output_growth ?? false,
     skip_previously_evaluated: rule.skip_previously_evaluated ?? false,
@@ -956,7 +960,7 @@ export function TranscodePresetsRulesPanel({
     setPresetEditorOpen(false);
     const defaultPreset = presets[0];
     const defaultLibrary = editableLibraries[0];
-    setRuleDraft({ id: null, name: "", priority: (rules.at(-1)?.priority ?? -1) + 1, library_ids: defaultLibrary ? [defaultLibrary.id] : [], conditions: null, profile_id: defaultPreset?.id ?? 0, output_mode: "transcode_output", output_subfolder: "", filename_preset_id: null, folder_preset_id: null, prevent_output_growth: true, skip_previously_evaluated: false });
+    setRuleDraft({ id: null, name: "", priority: (rules.at(-1)?.priority ?? -1) + 1, library_ids: defaultLibrary ? [defaultLibrary.id] : [], conditions: null, profile_id: defaultPreset?.id ?? 0, output_mode: "transcode_output", output_subfolder: "", filename_preset_id: null, folder_preset_id: null, filename_keep_original: false, folder_keep_original: false, prevent_output_growth: true, skip_previously_evaluated: false });
     setRuleEditorOpen(true);
   };
 
@@ -969,6 +973,8 @@ export function TranscodePresetsRulesPanel({
         conditions: ruleDraft.conditions, profile_id: ruleDraft.profile_id, output_mode: ruleDraft.output_mode,
         output_subfolder: ruleDraft.output_subfolder,
         filename_preset_id: ruleDraft.filename_preset_id,
+        filename_keep_original: ruleDraft.filename_keep_original,
+        folder_keep_original: ruleDraft.folder_keep_original,
         folder_preset_id: ruleDraft.folder_preset_id,
         prevent_output_growth: ruleDraft.prevent_output_growth,
         skip_previously_evaluated: ruleDraft.skip_previously_evaluated,
@@ -1353,7 +1359,8 @@ export function TranscodePresetsRulesPanel({
           <div><dt>{t("transcoding.automation.rulePriority")}</dt><dd>{rule.priority}</dd></div>
           {(["filename", "folder"] as const).map((kind) => {
             const preset = formattingPresets.find(entry => entry.id === rule[`${kind}_preset_id`]);
-            return preset && <div key={kind}><dt>{t(`transcoding.automation.${kind}Preset`)}</dt><dd>{preset.name}</dd></div>;
+            const label = rule[`${kind}_keep_original`] ? t(`transcoding.automation.keepOriginalName.${kind}`) : preset?.name;
+            return label && <div key={kind}><dt>{t(`transcoding.automation.${kind}Preset`)}</dt><dd>{label}</dd></div>;
           })}
         </dl>
         {rule.output_subfolder && <p className="field-hint">{t("transcoding.automation.outputSubfolder")} · {rule.output_subfolder}</p>}
@@ -1421,13 +1428,18 @@ export function TranscodePresetsRulesPanel({
             </SettingsInlineLabelSelect>
             {canReadPresets && (["filename", "folder"] as const).map((kind) => {
               const field = `${kind}_preset_id` as const;
+              const keepField = `${kind}_keep_original` as const;
               const options = formattingPresets.filter(preset => preset.kind === kind);
               const selectedId = ruleDraft[field];
               return (
                 <SettingsInlineLabelSelect key={kind} label={t(`transcoding.automation.${kind}Preset`)}
-                  value={selectedId ?? ""}
-                  onChange={event => setRuleDraft({ ...ruleDraft, [field]: event.target.value ? Number(event.target.value) : null })}>
+                  value={ruleDraft[keepField] ? "keep" : selectedId ?? ""}
+                  onChange={event => {
+                    const value = event.target.value;
+                    setRuleDraft({ ...ruleDraft, [field]: value && value !== "keep" ? Number(value) : null, [keepField]: value === "keep" });
+                  }}>
                   <option value="">{t("transcoding.automation.defaultFormatting")}</option>
+                  <option value="keep">{t(`transcoding.automation.keepOriginalName.${kind}`)}</option>
                   {selectedId !== null && !options.some(preset => preset.id === selectedId) &&
                     <option value={selectedId}>{t("transcoding.automation.formattingPresetUnavailable")}</option>}
                   {options.map(preset => (
@@ -1458,6 +1470,8 @@ export function TranscodePresetsRulesPanel({
           rule_id: ruleDraft.id ?? undefined, library_ids: ruleDraft.library_ids, conditions: ruleDraft.conditions,
           profile_id: ruleDraft.profile_id, output_mode: ruleDraft.output_mode, output_subfolder: ruleDraft.output_subfolder,
           filename_preset_id: ruleDraft.filename_preset_id,
+          filename_keep_original: ruleDraft.filename_keep_original,
+          folder_keep_original: ruleDraft.folder_keep_original,
           folder_preset_id: ruleDraft.folder_preset_id,
           prevent_output_growth: ruleDraft.prevent_output_growth,
         }} presetName={activeRulePreset?.name} />}

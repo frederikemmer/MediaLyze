@@ -1405,6 +1405,7 @@ export type TranscodePlan = {
   filename_template_override?: boolean | null;
   filename_template_explicit_source?: boolean;
   filename_format_enabled?: boolean;
+  filename_keep_original?: boolean;
   include_subtitle_languages?: boolean;
   filename_metadata_separator?: string | null;
   filename_language_code_format?: "iso_639_1" | "iso_639_2" | "iso_639_2_t" | "iso_639_3" | "bcp_47" | null;
@@ -1539,6 +1540,8 @@ export type TranscodeRule = {
   output_subfolder: string;
   prevent_output_growth?: boolean;
   filename_preset_id?: number | null;
+  filename_keep_original?: boolean;
+  folder_keep_original?: boolean;
   folder_preset_id?: number | null;
   skip_previously_evaluated?: boolean;
   replacement_approved: boolean;
@@ -1552,7 +1555,7 @@ export type TranscodeRuleTestTrace = {
   values: Array<string | number | boolean>;
   children: TranscodeRuleTestTrace[];
 };
-export type TranscodeRuleTestRequest = Pick<TranscodeRule, "library_ids" | "conditions" | "profile_id" | "output_mode" | "output_subfolder" | "prevent_output_growth" | "filename_preset_id" | "folder_preset_id"> & {
+export type TranscodeRuleTestRequest = Pick<TranscodeRule, "library_ids" | "conditions" | "profile_id" | "output_mode" | "output_subfolder" | "prevent_output_growth" | "filename_preset_id" | "folder_preset_id" | "filename_keep_original" | "folder_keep_original"> & {
   file_id: number;
   rule_id?: number;
 };
@@ -3035,6 +3038,8 @@ export const api = {
     output_subfolder?: string;
     prevent_output_growth?: boolean;
     filename_preset_id?: number | null;
+    filename_keep_original?: boolean;
+    folder_keep_original?: boolean;
     folder_preset_id?: number | null;
     skip_previously_evaluated?: boolean;
   }) => request<TranscodeRule>("/transcoding/rules", {
@@ -3052,6 +3057,8 @@ export const api = {
     output_subfolder: string;
     prevent_output_growth?: boolean;
     filename_preset_id?: number | null;
+    filename_keep_original?: boolean;
+    folder_keep_original?: boolean;
     folder_preset_id?: number | null;
     skip_previously_evaluated?: boolean;
   }>) => request<TranscodeRule>(`/transcoding/rules/${id}`, {

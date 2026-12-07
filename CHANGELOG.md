@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Let transcoding automation rules keep the original filename or folder name independently of formatting presets.
+
+- Show the transcoding phase in a transparent gap in the progress bar in both themes.
+
 - Update React Router and the desktop packaging dependencies minimatch and tar to address security advisories.
 
 - Select multiple transcodes for cancellation, retry, deletion, or automation-history reset. Failed transcodes can be evaluated again by their automation rule.

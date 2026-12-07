@@ -2428,6 +2428,7 @@
       "folderPreset": "Folder preset",
       "formattingPresetUnavailable": "Selected preset unavailable",
       "defaultFormatting": "Standard formatting",
+      "keepOriginalName": {"filename": "Keep original filename", "folder": "Keep original folder name"},
       "duplicateRule": "Duplicate rule",
       "logic": "Logic",
       "exactlyOne": "Exactly one matches (XOR)",

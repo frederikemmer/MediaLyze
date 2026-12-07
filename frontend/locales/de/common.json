@@ -2428,6 +2428,7 @@
       "folderPreset": "Ordnervorgabe",
       "formattingPresetUnavailable": "Ausgewählte Vorgabe nicht verfügbar",
       "defaultFormatting": "Standardformatierung",
+      "keepOriginalName": {"filename": "Originalen Dateinamen beibehalten", "folder": "Originalen Ordnernamen beibehalten"},
       "duplicateRule": "Regel duplizieren",
       "logic": "Logik",
       "exactlyOne": "Genau eine trifft zu (XOR)",

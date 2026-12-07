@@ -300,7 +300,7 @@ describe("TranscodePresetsRulesPanel", () => {
       ] }] },
       profile_id: builtin.id, profile_name: builtin.name, profile_version: builtin.version,
       output_mode: "transcode_output", output_subfolder: "", replacement_approved: false, version: 1,
-      filename_preset_id: 1, folder_preset_id: 2, created_at: "", updated_at: "",
+      filename_preset_id: null, filename_keep_original: true, folder_preset_id: 2, created_at: "", updated_at: "",
     };
     const create = vi.spyOn(api, "createTranscodeRule").mockResolvedValue(saved);
     const update = vi.spyOn(api, "updateTranscodeRule").mockResolvedValue({ ...saved, enabled: true });
@@ -328,10 +328,15 @@ describe("TranscodePresetsRulesPanel", () => {
     expect(within(resolution).getByRole("option", { name: "Archive HD" })).toHaveValue("archive_hd");
     fireEvent.change(resolution, { target: { value: "archive_hd" } });
     expect(screen.getByRole("checkbox", { name: "Output must not exceed source size" })).toBeChecked();
-    fireEvent.change(screen.getByRole("combobox", { name: "Filename preset" }), { target: { value: "1" } });
-    fireEvent.change(screen.getByRole("combobox", { name: "Folder preset" }), { target: { value: "2" } });
+    const filenamePreset = screen.getByRole("combobox", { name: "Filename preset" });
+    const folderPreset = screen.getByRole("combobox", { name: "Folder preset" });
+    expect(within(filenamePreset).getByRole("option", { name: "Keep original filename" })).toHaveValue("keep");
+    expect(within(folderPreset).getByRole("option", { name: "Keep original folder name" })).toHaveValue("keep");
+    fireEvent.change(filenamePreset, { target: { value: "1" } });
+    fireEvent.change(filenamePreset, { target: { value: "keep" } });
+    fireEvent.change(folderPreset, { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ conditions: saved.conditions, prevent_output_growth: true, filename_preset_id: 1, folder_preset_id: 2 })));
+    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ conditions: saved.conditions, prevent_output_growth: true, filename_preset_id: null, filename_keep_original: true, folder_preset_id: 2, folder_keep_original: false })));
     const toggle = await screen.findByRole("switch", { name: "Enable " + saved.name });
     expect(toggle).not.toBeChecked();
     const ruleRow = screen.getByRole("button", { name: saved.name });

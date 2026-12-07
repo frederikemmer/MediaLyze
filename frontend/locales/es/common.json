@@ -2012,6 +2012,7 @@
       "folderPreset": "Ajuste de carpeta",
       "formattingPresetUnavailable": "El ajuste seleccionado no está disponible",
       "defaultFormatting": "Formato estándar",
+      "keepOriginalName": {"filename": "Conservar el nombre de archivo original", "folder": "Conservar el nombre de carpeta original"},
       "duplicateRule": "Duplicar regla",
       "logic": "Lógica",
       "exactlyOne": "Exactamente una coincide (XOR)",

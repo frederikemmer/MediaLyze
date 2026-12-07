@@ -46,7 +46,7 @@ In **Transcoding → History**, use **Reset automation** to clear the file’s s
 
 Use **Duplicate rule** beside an existing rule to save an inactive copy directly below it and open the copy for editing. Replacement approvals apply per rule and must be granted independently.
 
-Under **Action**, select a filename preset, a folder preset, or both for the output. Replacement jobs apply the selected formatting before retiring the original, retain the file ID and refuse a collision with another file. Standard formatting applies wherever no preset is selected. Rule tests and dry runs render the selected presets in the planned output path. Changes to a linked formatting preset apply to future evaluations. A preset in use can be deleted after you remove it from the rules that reference it.
+Under **Action**, choose standard formatting, a saved preset, or the option to keep the original name separately for the filename and direct parent folder. The output extension follows the selected container. Replacement jobs apply the selected formatting before retiring the original, retain the file ID and refuse a collision with another file. Rule tests and dry runs show these choices in the planned output path. Changes to a linked formatting preset apply to future evaluations. A preset in use can be deleted after you remove it from the rules that reference it.
 
 When editing a transcoding, filename, or folder preset, the editor lists the rules that use it, including inactive rules. Confirm the impact before saving changes to a preset in use. Rule names are shown according to your read permissions.
 

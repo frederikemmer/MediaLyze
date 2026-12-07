@@ -85,6 +85,7 @@ class TranscodePlan(BaseModel):
     filename_template_override: bool | None = None
     filename_template_explicit_source: bool = False
     filename_format_enabled: bool = True
+    filename_keep_original: bool = False
     include_subtitle_languages: bool = False
     filename_language_code_format: FilenameLanguageCodeFormat = "iso_639_1"
     folder_language_code_format: FilenameLanguageCodeFormat = "iso_639_1"
@@ -401,6 +402,8 @@ TranscodeConditionNode = Annotated[
 
 
 class TranscodeRuleFormatting(BaseModel):
+    filename_keep_original: bool = False
+    folder_keep_original: bool = False
     filename_preset_id: int | None = Field(default=None, ge=1)
     folder_preset_id: int | None = Field(default=None, ge=1)
 

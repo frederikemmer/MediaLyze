@@ -772,6 +772,28 @@ def test_draft_rule_preview_uses_execution_logic_without_creating_work(tmp_path,
         assert updated.name == payload.name
         cleared = automation.update_transcode_rule(db, saved.id, TranscodeRuleUpdate(filename_preset_id=None))
         assert cleared.filename_preset_id is None and cleared.folder_preset_id == folder.id
+        kept = automation.update_transcode_rule(db, saved.id, TranscodeRuleUpdate(filename_keep_original=True))
+        assert kept.filename_keep_original and kept.version > cleared.version
+        assert automation.preview_transcode_automation(db, settings, options).items[0].output_path.endswith(
+            "/Original folder Archive/Movie.mkv"
+        )
+        kept = automation.update_transcode_rule(
+            db, saved.id, TranscodeRuleUpdate(folder_preset_id=None, folder_keep_original=True),
+        )
+        duplicate = automation.duplicate_transcode_rule(db, saved.id)
+        assert duplicate.filename_keep_original and duplicate.folder_keep_original
+        assert automation.preview_transcode_automation(db, settings, options).items[0].output_path.endswith(
+            "/Original folder/Movie.mkv"
+        )
+        kept_draft = request.model_copy(update={
+            "filename_preset_id": None, "filename_keep_original": True,
+            "folder_preset_id": None, "folder_keep_original": True,
+        })
+        assert automation.test_transcode_rule_draft(db, settings, kept_draft).output_path.endswith(
+            "/Original folder/Movie.mkv"
+        )
+        with pytest.raises(automation.TranscodeAutomationError, match="Cannot keep the original filename"):
+            automation.update_transcode_rule(db, saved.id, TranscodeRuleUpdate(filename_preset_id=filename.id))
 
 
 @pytest.mark.parametrize(("guard", "size", "discarded"), [

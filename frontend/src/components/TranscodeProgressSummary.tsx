@@ -218,13 +218,16 @@ export function TranscodeProgressSummary({
             <SpeedChart job={job} sampledSpeeds={sampledSpeeds} t={t} />
           </div>
         ) : null}
-        <div className="transcoding-progress-meta">
+        <div className="transcoding-progress-meta" aria-label={t("transcoding.center.progressAria", { value: Math.round(progress) })}>
+          <span className="transcoding-progress-track" aria-hidden="true">
+            <span><span style={{ width: `${progress}%` }} /></span>
+          </span>
           <span className="transcoding-progress-phase" title={job.phase_detail ?? phaseText}>{phaseText}</span>
+          <span className="transcoding-progress-track" aria-hidden="true">
+            <span><span style={{ width: `${progress}%` }} /></span>
+          </span>
           {transferText ? <span className="transcoding-progress-transfer">{transferText}</span> : null}
         </div>
-        <span className="transcoding-progress-track" aria-label={t("transcoding.center.progressAria", { value: Math.round(progress) })}>
-          <span style={{ width: `${progress}%` }} />
-        </span>
       </div>
     );
   }

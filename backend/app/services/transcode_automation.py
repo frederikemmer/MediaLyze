@@ -84,7 +84,8 @@ class TranscodeAutomationError(ValueError):
 
 AUTOMATION_PAGE_SIZE = 50
 AUTOMATION_PREVIEW_QUERY_BATCH_SIZE = 400
-RULE_FORMATTING_FIELDS = ("filename_preset_id", "folder_preset_id")
+RULE_FORMATTING_PRESET_FIELDS = ("filename_preset_id", "folder_preset_id")
+RULE_FORMATTING_FIELDS = (*RULE_FORMATTING_PRESET_FIELDS, "filename_keep_original", "folder_keep_original")
 TERMINAL_AUTOMATION_STATUSES = {"completed", "failed", "canceled"}
 
 
@@ -414,6 +415,8 @@ def _rule_payload(db: Session, rule: TranscodeRule) -> TranscodeRuleRead:
         output_mode=rule.output_mode,
         output_subfolder=rule.output_subfolder or "",
         prevent_output_growth=rule.prevent_output_growth,
+        filename_keep_original=rule.filename_keep_original,
+        folder_keep_original=rule.folder_keep_original,
         filename_preset_id=rule.filename_preset_id,
         folder_preset_id=rule.folder_preset_id,
         skip_previously_evaluated=rule.skip_previously_evaluated,
@@ -462,9 +465,22 @@ def _rule_formatting_options(
     filename_preset_id: int | None,
     folder_preset_id: int | None,
     presets: dict[int, TranscodeFormattingPreset] | None = None,
+    *,
+    filename_keep_original: bool = False,
+    folder_keep_original: bool = False,
 ) -> dict[str, Any]:
     options: dict[str, Any] = {}
-    for kind, preset_id in (("filename", filename_preset_id), ("folder", folder_preset_id)):
+    for kind, preset_id, keep_original in (
+        ("filename", filename_preset_id, filename_keep_original),
+        ("folder", folder_preset_id, folder_keep_original),
+    ):
+        if keep_original:
+            if preset_id is not None:
+                raise TranscodeAutomationError(f"Cannot keep the original {kind} and apply a formatting preset")
+            options[f"{kind}_format_enabled"] = False
+            if kind == "filename":
+                options["filename_keep_original"] = True
+            continue
         if preset_id is None:
             continue
         preset = presets.get(preset_id) if presets is not None else db.get(TranscodeFormattingPreset, preset_id)
@@ -487,7 +503,7 @@ def _rule_formatting_options(
 
 
 def _rule_formatting_presets(db: Session, rules: list[TranscodeRule]) -> dict[int, TranscodeFormattingPreset]:
-    ids = {getattr(rule, field) for rule in rules for field in RULE_FORMATTING_FIELDS} - {None}
+    ids = {getattr(rule, field) for rule in rules for field in RULE_FORMATTING_PRESET_FIELDS} - {None}
     if not ids:
         return {}
     return {
@@ -520,7 +536,8 @@ def create_transcode_rule(db: Session, payload: TranscodeRuleCreate) -> Transcod
     normalized_libraries = _library_ids_exist(db, payload.library_ids)
     output_subfolder = _normalized_rule_output_subfolder(payload.output_subfolder)
     _validate_rule_output_layout(payload.output_mode, output_subfolder)
-    _rule_formatting_options(db, payload.filename_preset_id, payload.folder_preset_id)
+    formatting = payload.model_dump(include=set(RULE_FORMATTING_FIELDS))
+    _rule_formatting_options(db, **formatting)
     # New rules are always disabled.  Replacement additionally requires the
     # separate one-time approval endpoint before it can ever be enabled.
     rule = TranscodeRule(
@@ -534,8 +551,7 @@ def create_transcode_rule(db: Session, payload: TranscodeRuleCreate) -> Transcod
         output_mode=payload.output_mode,
         output_subfolder=output_subfolder,
         prevent_output_growth=payload.prevent_output_growth,
-        filename_preset_id=payload.filename_preset_id,
-        folder_preset_id=payload.folder_preset_id,
+        **formatting,
         skip_previously_evaluated=payload.skip_previously_evaluated,
         replacement_approved_version=None,
     )
@@ -577,6 +593,8 @@ def duplicate_transcode_rule(db: Session, rule_id: int) -> TranscodeRuleRead:
         output_mode=source.output_mode,
         output_subfolder=source.output_subfolder,
         prevent_output_growth=source.prevent_output_growth,
+        filename_keep_original=source.filename_keep_original,
+        folder_keep_original=source.folder_keep_original,
         filename_preset_id=source.filename_preset_id,
         folder_preset_id=source.folder_preset_id,
         skip_previously_evaluated=source.skip_previously_evaluated,
@@ -624,11 +642,9 @@ def update_transcode_rule(
         else rule.output_subfolder or ""
     )
     _validate_rule_output_layout(next_output_mode, next_output_subfolder)
-    _rule_formatting_options(
-        db,
-        changes.get("filename_preset_id", rule.filename_preset_id),
-        changes.get("folder_preset_id", rule.folder_preset_id),
-    )
+    _rule_formatting_options(db, **{
+        field: changes.get(field, getattr(rule, field)) for field in RULE_FORMATTING_FIELDS
+    })
     for field in RULE_FORMATTING_FIELDS:
         if field in changes:
             setattr(rule, field, changes[field])
@@ -1287,7 +1303,7 @@ def test_transcode_rule_draft(db: Session, settings: Settings, payload: Transcod
         id=0, name="", version=1, enabled=True, priority=0,
         library_ids=payload.library_ids, conditions=conditions, profile_id=preset.id,
         output_mode=payload.output_mode, output_subfolder=subfolder, prevent_output_growth=payload.prevent_output_growth,
-        filename_preset_id=payload.filename_preset_id, folder_preset_id=payload.folder_preset_id,
+        **payload.model_dump(include=set(RULE_FORMATTING_FIELDS)),
     )
     decision = _decision_for_file(
         db, settings, media_file, [draft], app_settings, get_transcode_capabilities(settings),
@@ -1554,6 +1570,8 @@ def _decision_for_file(
         plan = materialize_transcode_preset(profile, media_file, capabilities, app_settings, output_mode=rule.output_mode)
         formatting = _rule_formatting_options(
             db, rule.filename_preset_id, rule.folder_preset_id, formatting_presets,
+            filename_keep_original=rule.filename_keep_original,
+            folder_keep_original=rule.folder_keep_original,
         )
         plan = plan.model_copy(update=formatting)
         plan.replacement_confirmed = rule.replacement_approved_version == rule.version
@@ -1873,8 +1891,7 @@ def _rule_snapshot(rule: TranscodeRule, profile: TranscodePreset) -> dict[str, A
             "output_mode": rule.output_mode,
             "output_subfolder": rule.output_subfolder,
             "prevent_output_growth": rule.prevent_output_growth,
-            "filename_preset_id": rule.filename_preset_id,
-            "folder_preset_id": rule.folder_preset_id,
+            **{field: getattr(rule, field) for field in RULE_FORMATTING_FIELDS},
             "replacement_approved_version": rule.replacement_approved_version,
         },
         "profile": {

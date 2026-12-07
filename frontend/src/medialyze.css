@@ -17225,40 +17225,43 @@ html[data-theme="dark"] {
   font-weight: 700;
 }
 
+.transcoding-progress-meta {
+  position: relative;
+  grid-area: 2 / 1;
+  container-type: inline-size;
+  min-height: 12px;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+}
+
 .transcoding-progress-track {
-  display: block;
-  height: 7px;
+  position: relative;
+  height: 6px;
   overflow: hidden;
   border-radius: 999px;
   background: color-mix(in srgb, var(--ink) 12%, transparent);
 }
 
+/* Both segments clip the same full-width progress scale. */
 .transcoding-progress-track > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100cqw;
+}
+
+.transcoding-progress-phase + .transcoding-progress-track > span {
+  left: auto;
+  right: 0;
+}
+
+.transcoding-progress-track > span > span {
   display: block;
   height: 100%;
-  border-radius: inherit;
+  border-radius: 999px;
   background: var(--accent-2);
   transition: width 0.25s ease;
-}
-
-.transcoding-progress-summary .transcoding-progress-track {
-  grid-area: 2 / 1;
-  align-self: center;
-  height: 6px;
-}
-
-.transcoding-progress-meta {
-  position: relative;
-  grid-area: 2 / 1;
-  z-index: 1;
-  min-height: 12px;
-  padding: 0 3px;
-  pointer-events: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-width: 0;
 }
 
 .transcoding-progress-phase,
@@ -17274,11 +17277,9 @@ html[data-theme="dark"] {
 }
 
 .transcoding-progress-phase {
-  max-width: 55%;
+  max-width: 55cqw;
   padding: 0 4px;
-  border-radius: 2px;
-  background: #fff;
-  color: #5f5b52;
+  color: var(--ink);
   text-align: center;
   text-shadow: none;
   font-weight: 600;
