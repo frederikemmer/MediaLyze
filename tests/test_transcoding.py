@@ -1808,8 +1808,9 @@ def test_successful_execution_publishes_variant_without_touching_source(monkeypa
                         assert running.speed is not None
                         assert running.eta_seconds is not None
 
-        def read(self):
-            return self.text
+        def read(self, _size=-1):
+            text, self.text = self.text, ""
+            return text
 
     class FakeProcess:
         def __init__(self, arguments, **kwargs) -> None:
@@ -1907,6 +1908,27 @@ def test_startup_recovery_cancels_job_and_removes_temporary_output(monkeypatch, 
     assert not temporary_path.exists()
 
 
+def test_transcode_process_drains_large_stderr_and_cancels_without_stdout() -> None:
+    import subprocess
+    import sys
+    from time import monotonic
+
+    from backend.app.utils.processes import drain_transcode_process
+
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import sys, time; sys.stderr.write('a' * 100000 + 'tail'); sys.stderr.flush(); time.sleep(20)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    started = monotonic()
+    with drain_transcode_process(process, lambda: monotonic() - started >= 1) as read_diagnostics:
+        assert process.wait(timeout=8) != 0
+        stderr = read_diagnostics()
+    assert len(stderr) == 32000
+    assert stderr.endswith("tail")
+
+
 def test_canceling_running_job_removes_partial_output(monkeypatch, tmp_path) -> None:
     factory = _session_factory()
     monkeypatch.setattr(transcoding, "SessionLocal", factory)
@@ -1916,7 +1938,7 @@ def test_canceling_running_job_removes_partial_output(monkeypatch, tmp_path) -> 
         def __iter__(self):
             return iter(["out_time_us=1000000\n"])
 
-        def read(self):
+        def read(self, _size=-1):
             return ""
 
     class FakeProcess:

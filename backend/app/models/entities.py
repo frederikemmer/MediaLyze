@@ -1589,6 +1589,7 @@ class TranscodeAutomationRecord(TimestampMixin, Base):
         Index("ix_transcode_automation_records_identity", "identity_key"),
         Index("ix_transcode_automation_records_source", "source_file_id", "updated_at"),
         Index("ix_transcode_automation_records_status", "status"),
+        Index("ix_transcode_automation_records_job", "transcode_job_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -1759,6 +1760,7 @@ class TranscodeResourceReservation(Base):
     __tablename__ = "transcode_resource_reservations"
     __table_args__ = (
         Index("ix_transcode_resource_reservations_active", "status", "expires_at"),
+        Index("ix_transcode_resource_reservations_job", "job_id"),
         Index("ix_transcode_resource_reservations_device", "resource_type", "device_id"),
     )
 

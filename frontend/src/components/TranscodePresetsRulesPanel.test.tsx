@@ -330,6 +330,9 @@ describe("TranscodePresetsRulesPanel", () => {
     expect(screen.getByRole("checkbox", { name: "Output must not exceed source size" })).toBeChecked();
     const filenamePreset = screen.getByRole("combobox", { name: "Filename preset" });
     const folderPreset = screen.getByRole("combobox", { name: "Folder preset" });
+    expect(filenamePreset).toHaveValue("keep");
+    expect(folderPreset).toHaveValue("keep");
+    expect(screen.queryByRole("option", { name: "Standard formatting" })).not.toBeInTheDocument();
     expect(within(filenamePreset).getByRole("option", { name: "Keep original filename" })).toHaveValue("keep");
     expect(within(folderPreset).getByRole("option", { name: "Keep original folder name" })).toHaveValue("keep");
     fireEvent.change(filenamePreset, { target: { value: "1" } });

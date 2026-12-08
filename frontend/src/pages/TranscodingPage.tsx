@@ -740,12 +740,14 @@ export function TranscodingPage() {
   const [sortKey, setSortKey] = useState<TranscodingSortKey>("start_time");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   const [selection, setSelection] = useState<Set<number>>(() => new Set());
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+  const bulkRunning = useRef(false);
   const [pendingActions, setPendingActions] = useState<Map<number, JobAction>>(() => new Map());
   const pendingActionsRef = useRef(new Map<number, JobAction>());
   const [error, setError] = useState<string | null>(null);
   const [capabilitiesError, setCapabilitiesError] = useState<string | null>(null);
   const [columnWidthOverrides, setColumnWidthOverrides] = useState<TranscodingColumnWidths>(() => getTranscodingColumnWidths());
-  const refreshInFlightRef = useRef(false);
+  const refreshInFlightRef = useRef<Promise<boolean> | null>(null);
   const isPageVisible = usePageVisibility();
   const previousActiveIdsRef = useRef<Set<number>>(new Set());
   const historyLoadedRef = useRef(false);
@@ -769,31 +771,40 @@ export function TranscodingPage() {
     setExpandedJobId(requestedJobId);
   }, [requestedJobId]);
 
-  const refreshJobs = useCallback(async (forceHistory = false) => {
-    if (refreshInFlightRef.current) return;
-    refreshInFlightRef.current = true;
-    const failures: string[] = [];
-    try {
-      const active = await api.activeTranscodeJobs();
-      setActiveJobs(active.items);
-      const ids = new Set(active.items.map((job) => job.id));
-      const finished = [...previousActiveIdsRef.current].some((id) => !ids.has(id));
-      previousActiveIdsRef.current = ids;
-      // A slow history refresh also catches short jobs started from another tab.
-      if (forceHistory || finished || !historyLoadedRef.current || Date.now() - historyCheckedAtRef.current >= 30000) {
-        const history = await api.transcodeJobs({ limit: 200 });
-        setHistoryJobs(history.items);
-        historyLoadedRef.current = true;
-        historyCheckedAtRef.current = Date.now();
-      }
-    } catch (reason) {
-      failures.push(reason instanceof Error ? reason.message : String(reason));
-      if (forceHistory) return false;
-    } finally {
-      setError(failures.length > 0 ? failures.join(" · ") : null);
-      refreshInFlightRef.current = false;
+  const refreshJobs = useCallback(async (forceHistory = false): Promise<boolean | undefined> => {
+    if (refreshInFlightRef.current) {
+      if (!forceHistory) return;
+      await refreshInFlightRef.current;
+      return refreshJobs(true);
     }
-    return true;
+
+    const refresh = (async () => {
+      try {
+        const active = await api.activeTranscodeJobs();
+        setActiveJobs(active.items);
+        const ids = new Set(active.items.map((job) => job.id));
+        const finished = [...previousActiveIdsRef.current].some((id) => !ids.has(id));
+        previousActiveIdsRef.current = ids;
+        // A slow history refresh also catches short jobs started from another tab.
+        if (forceHistory || finished || !historyLoadedRef.current || Date.now() - historyCheckedAtRef.current >= 30000) {
+          const history = await api.transcodeJobs({ limit: 200 });
+          setHistoryJobs(history.items);
+          historyLoadedRef.current = true;
+          historyCheckedAtRef.current = Date.now();
+        }
+        setError(null);
+        return true;
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+        return false;
+      }
+    })();
+    refreshInFlightRef.current = refresh;
+    try {
+      return await refresh;
+    } finally {
+      refreshInFlightRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
@@ -970,7 +981,7 @@ export function TranscodingPage() {
 
   async function applyJobAction(action: JobAction, candidates: TranscodeJob[], bulk = false) {
     const jobs = candidates.filter((job) => canApplyJobAction(job, action) && !pendingActionsRef.current.has(job.id));
-    if (jobs.length === 0) return;
+    if (jobs.length === 0 || (bulk && bulkRunning.current)) return;
     if (action === "delete" || action === "resetAutomation") {
       const confirmKey = action === "delete"
         ? (bulk ? "deleteSelectedConfirm" : "deleteJobConfirm")
@@ -983,8 +994,14 @@ export function TranscodingPage() {
     setPendingActions(new Map(pendingActionsRef.current));
 
     const succeeded = new Set<number>();
-    try {
-      for (const job of jobs) {
+    if (bulk) {
+      bulkRunning.current = true;
+      setBulkProgress({ done: 0, total: jobs.length });
+    }
+    let nextJob = 0;
+    async function runJobs() {
+      while (nextJob < jobs.length) {
+        const job = jobs[nextJob++];
         try {
           switch (action) {
             case "delete":
@@ -1003,16 +1020,24 @@ export function TranscodingPage() {
               break;
           }
           succeeded.add(job.id);
+          if (action === "delete") {
+            setHistoryJobs((current) => current.filter((item) => item.id !== job.id));
+            setExpandedJobId((current) => current === job.id ? null : current);
+          }
+          setSelection((current) => new Set([...current].filter((id) => id !== job.id)));
         } catch {
           // Other jobs in the selection can still succeed independently.
+        } finally {
+          pendingActionsRef.current.delete(job.id);
+          setPendingActions(new Map(pendingActionsRef.current));
+          if (bulk) setBulkProgress((current) => current && { ...current, done: current.done + 1 });
         }
       }
+    }
 
-      if (action === "delete" && succeeded.size) {
-        setHistoryJobs((current) => current.filter((job) => !succeeded.has(job.id)));
-        setExpandedJobId((current) => current !== null && succeeded.has(current) ? null : current);
-      }
-      setSelection((current) => new Set([...current].filter((id) => !succeeded.has(id))));
+    try {
+      // Limit simultaneous writes and keep encoder validation for retries serial.
+      await Promise.all(Array.from({ length: Math.min(jobs.length, action === "retry" ? 1 : 3) }, runJobs));
 
       if (bulk) {
         const failed = jobs.length - succeeded.size;
@@ -1039,12 +1064,16 @@ export function TranscodingPage() {
       } else {
         feedback("error", "actionFailed", "The transcoding action failed.", jobs[0].id);
       }
-      if (succeeded.size && action !== "resetAutomation" && await refreshJobs(true) === false) {
-        feedback("warning", "refreshFailed", "The action succeeded, but the job list could not be refreshed.", jobs[0].id);
-      }
     } finally {
-      for (const job of jobs) pendingActionsRef.current.delete(job.id);
-      setPendingActions(new Map(pendingActionsRef.current));
+      if (bulk) {
+        bulkRunning.current = false;
+        setBulkProgress(null);
+      }
+    }
+    if (succeeded.size && action !== "resetAutomation") {
+      void refreshJobs(true).then((refreshed) => {
+        if (refreshed === false) feedback("warning", "refreshFailed", "The action succeeded, but the job list could not be refreshed.", jobs[0].id);
+      });
     }
   }
 
@@ -1116,12 +1145,18 @@ export function TranscodingPage() {
                 key={action}
                 type="button"
                 className="secondary"
-                disabled={!selectedJobs.some((job) => canApplyJobAction(job, action) && !pendingActions.has(job.id))}
+                disabled={Boolean(bulkProgress) || !selectedJobs.some((job) => canApplyJobAction(job, action) && !pendingActions.has(job.id))}
                 onClick={() => void applyJobAction(action, selectedJobs, true)}
               >
                 {t(`transcoding.center.bulk.${action}`)}
               </button>
             ))}
+          </div>
+        ) : null}
+        {bulkProgress ? (
+          <div className="transcoding-bulk-actions" role="status">
+            <LoaderCircle className="spin" size={16} aria-hidden="true" />
+            <span>{t("transcoding.center.bulkProgress", { done: bulkProgress.done, total: bulkProgress.total })}</span>
           </div>
         ) : null}
         <div className="transcoding-table-scroll">

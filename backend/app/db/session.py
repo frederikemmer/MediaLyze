@@ -408,6 +408,8 @@ SQLITE_ADDITIVE_COLUMNS: dict[str, dict[str, str]] = {
 }
 
 SQLITE_INDEX_STATEMENTS: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS ix_transcode_automation_records_job ON transcode_automation_records (transcode_job_id)",
+    "CREATE INDEX IF NOT EXISTS ix_transcode_resource_reservations_job ON transcode_resource_reservations (job_id)",
     "CREATE INDEX IF NOT EXISTS ix_transcode_automation_records_source ON transcode_automation_records (source_file_id, updated_at)",
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_media_files_library_root_relative_path "
     "ON media_files (library_id, library_root_id, relative_path)",

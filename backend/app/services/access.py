@@ -250,8 +250,10 @@ def authenticate(db, raw: str | None):
         if not account or not account.active:
             return None
         result = principal_for(account)
-    session.last_seen_at = now
-    db.commit()
+    # Polling requests should not compete with background jobs for every SQLite write.
+    if now - session.last_seen_at >= 60:
+        session.last_seen_at = now
+        db.commit()
     return result
 
 

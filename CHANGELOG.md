@@ -4,7 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
-- Let transcoding automation rules keep the original filename or folder name independently of formatting presets.
+- Show progress for bulk transcode actions, reduce database contention during transcoding, and keep FFmpeg cancellation responsive while progress output is silent.
+
+- Highlight pending replacement approval beside the automation rule switch.
+
+- Let transcoding automation rules keep the original filename or folder name independently of formatting presets, with original names as the default in the rule editor.
 
 - Show the transcoding phase in a transparent gap in the progress bar in both themes.
 

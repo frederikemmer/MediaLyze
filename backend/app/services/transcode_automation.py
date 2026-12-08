@@ -8,7 +8,7 @@ from typing import Any, Callable, Iterable
 from sqlalchemy import case, delete, func, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, load_only, selectinload
 
 from backend.app.core.config import Settings
 from backend.app.models.entities import (
@@ -399,8 +399,8 @@ def _rule_conditions(rule: TranscodeRule) -> TranscodeConditionGroup | None:
         raise TranscodeAutomationError(f"Rule {rule.name!r} contains invalid conditions") from exc
 
 
-def _rule_payload(db: Session, rule: TranscodeRule) -> TranscodeRuleRead:
-    profile = get_transcode_preset(db, rule.profile_id)
+def _rule_payload(db: Session, rule: TranscodeRule, profile: TranscodePreset | None = None) -> TranscodeRuleRead:
+    profile = profile if profile is not None else get_transcode_preset(db, rule.profile_id)
     return TranscodeRuleRead(
         id=rule.id,
         name=rule.name,
@@ -431,12 +431,13 @@ def serialize_transcode_rule(db: Session, rule: TranscodeRule) -> TranscodeRuleR
 
 
 def list_transcode_rules(db: Session) -> list[TranscodeRuleRead]:
-    return [
-        _rule_payload(db, rule)
-        for rule in db.scalars(
-            select(TranscodeRule).order_by(TranscodeRule.priority.asc(), TranscodeRule.id.asc())
-        ).all()
-    ]
+    rows = db.execute(
+        select(TranscodeRule, TranscodePreset)
+        .join(TranscodePreset, TranscodePreset.id == TranscodeRule.profile_id)
+        .options(load_only(TranscodePreset.id, TranscodePreset.name, TranscodePreset.version))
+        .order_by(TranscodeRule.priority, TranscodeRule.id)
+    )
+    return [_rule_payload(db, rule, profile) for rule, profile in rows]
 
 
 def get_transcode_rule(db: Session, rule_id: int) -> TranscodeRule:

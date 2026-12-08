@@ -18209,6 +18209,18 @@ html[data-theme="dark"] .notification-card[data-palette="contrast"][data-type="e
 .transcode-rule-list.compatibility-profile-list { overflow: visible; }
 .transcode-rule-list-actions { padding: 10px 12px; }
 .transcode-rule-switch { margin-inline-start: 12px; }
+
+.transcode-rule-approve-replacement.secondary.icon-only-button {
+  flex: 0 0 28px;
+  margin-inline-start: 8px;
+  background: #ffad52;
+  color: #381b04;
+}
+
+.transcode-rule-approve-replacement.secondary.icon-only-button:is(:hover, :focus-visible):not(:disabled) {
+  background: #ffc078;
+  color: #381b04;
+}
 .transcode-rule-name-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;

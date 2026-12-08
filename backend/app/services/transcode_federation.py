@@ -81,6 +81,7 @@ from backend.app.services.transcoding import (
     resolve_transcode_plan_encoders,
     transcode_capacity,
 )
+from backend.app.utils.processes import drain_transcode_process, get_hidden_subprocess_kwargs
 from backend.app.utils.time import utc_now
 
 logger = logging.getLogger(__name__)
@@ -2745,45 +2746,47 @@ def run_remote_attempt(
             encoding="utf-8",
             errors="replace",
             shell=False,
-            **__import__("backend.app.utils.processes", fromlist=["get_hidden_subprocess_kwargs"])
-            .get_hidden_subprocess_kwargs(),
+            **get_hidden_subprocess_kwargs(),
         )
-        if process.stdout is not None:
-            for raw_line in process.stdout:
-                if is_cancel_requested and is_cancel_requested(attempt_id):
-                    raise TranscodeCancelled("Remote transcoding was canceled")
-                if time.monotonic() - last_lease_refresh >= 5:
-                    db.commit()
-                    db.refresh(attempt, attribute_names=["status", "lease_expires_at"])
-                    last_lease_refresh = time.monotonic()
-                if attempt.status == "canceled":
-                    raise TranscodeCancelled("Remote transcoding was canceled")
-                if attempt.status == "expired":
-                    raise FederationError("Origin heartbeat expired while transcoding", status_code=409)
-                if attempt.lease_expires_at < utc_now():
-                    raise FederationError("Origin heartbeat expired while transcoding", status_code=409)
-                if reservation is not None and time.monotonic() - last_reservation_renewal >= 20:
-                    renew_resource_reservation(
-                        db,
-                        reservation.id,
-                        lease_token=reservation.lease_token,
-                        lease_seconds=60,
-                    )
-                    db.commit()
-                    last_reservation_renewal = time.monotonic()
-                if time.monotonic() - last_storage_check >= 20:
-                    ensure_remote_storage_available(settings, workspace, additional_bytes=1024 * 1024)
-                    last_storage_check = time.monotonic()
-                line = raw_line.strip()
-                if "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                _update_progress(attempt, key, value, duration)
-                attempt.heartbeat_at = utc_now()
-                if key == "progress" or attempt.heartbeat_at.second % 2 == 0:
-                    db.commit()
-        stderr = process.stderr.read() if process.stderr is not None else ""
-        return_code = process.wait()
+        with drain_transcode_process(
+            process, lambda: bool(is_cancel_requested and is_cancel_requested(attempt_id)),
+        ) as read_diagnostics:
+            if process.stdout is not None:
+                for raw_line in process.stdout:
+                    if time.monotonic() - last_lease_refresh >= 5:
+                        db.commit()
+                        db.refresh(attempt, attribute_names=["status", "lease_expires_at"])
+                        last_lease_refresh = time.monotonic()
+                    if attempt.status == "canceled":
+                        raise TranscodeCancelled("Remote transcoding was canceled")
+                    if attempt.status == "expired":
+                        raise FederationError("Origin heartbeat expired while transcoding", status_code=409)
+                    if attempt.lease_expires_at < utc_now():
+                        raise FederationError("Origin heartbeat expired while transcoding", status_code=409)
+                    if reservation is not None and time.monotonic() - last_reservation_renewal >= 20:
+                        renew_resource_reservation(
+                            db,
+                            reservation.id,
+                            lease_token=reservation.lease_token,
+                            lease_seconds=60,
+                        )
+                        db.commit()
+                        last_reservation_renewal = time.monotonic()
+                    if time.monotonic() - last_storage_check >= 20:
+                        ensure_remote_storage_available(settings, workspace, additional_bytes=1024 * 1024)
+                        last_storage_check = time.monotonic()
+                    line = raw_line.strip()
+                    if "=" not in line:
+                        continue
+                    key, value = line.split("=", 1)
+                    _update_progress(attempt, key, value, duration)
+                    attempt.heartbeat_at = utc_now()
+                    if key == "progress" or attempt.heartbeat_at.second % 2 == 0:
+                        db.commit()
+            return_code = process.wait()
+            stderr = read_diagnostics()
+        if is_cancel_requested and is_cancel_requested(attempt_id):
+            raise TranscodeCancelled("Remote transcoding was canceled")
         if return_code != 0:
             raise RuntimeError((stderr or f"FFmpeg exited with code {return_code}").strip()[-32000:])
         if not output_path.exists() or output_path.stat().st_size <= 0:

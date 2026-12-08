@@ -70,7 +70,7 @@ from backend.app.services.transcode_trash import (
     prune_replacement_trash,
     trash_lock,
 )
-from backend.app.utils.processes import get_hidden_subprocess_kwargs, lower_background_process_priority
+from backend.app.utils.processes import drain_transcode_process, get_hidden_subprocess_kwargs, lower_background_process_priority
 from backend.app.utils.time import utc_now
 
 
@@ -3659,30 +3659,29 @@ def execute_transcode_job(
             **get_hidden_subprocess_kwargs(),
         )
         lower_background_process_priority(process)
-        job.processing_phase = "transcoding"
-        job.phase_detail = "FFmpeg is processing the source file"
-        db.commit()
-        last_commit = utc_now()
-        if process.stdout is not None:
-            for raw_line in process.stdout:
-                if is_cancel_requested(job_id):
-                    process.terminate()
-                    raise TranscodeCancelled("Transcoding was canceled")
-                line = raw_line.strip()
-                if "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                report[key] = value
-                if key == "progress":
+        with drain_transcode_process(process, lambda: is_cancel_requested(job_id)) as read_diagnostics:
+            job.processing_phase = "transcoding"
+            job.phase_detail = "FFmpeg is processing the source file"
+            db.commit()
+            last_commit: float | None = None
+            if process.stdout is not None:
+                for raw_line in process.stdout:
+                    line = raw_line.strip()
+                    if "=" not in line:
+                        continue
+                    key, value = line.split("=", 1)
+                    report[key] = value
+                    if key != "progress":
+                        continue
                     _update_progress(job, report, duration, frame_rate=frame_rate, elapsed=monotonic() - encode_started)
-                    record_transcode_speed(job, final=report.get("progress") == "end")
+                    record_transcode_speed(job, final=value == "end")
                     report.clear()
-                now = utc_now()
-                if (now - last_commit).total_seconds() >= 0.5 or key == "progress":
-                    db.commit()
-                    last_commit = now
-        stderr = process.stderr.read() if process.stderr is not None else ""
-        return_code = process.wait()
+                    now = monotonic()
+                    if last_commit is None or now - last_commit >= 2 or value == "end":
+                        db.commit()
+                        last_commit = now
+            return_code = process.wait()
+            stderr = read_diagnostics()
         if is_cancel_requested(job_id):
             raise TranscodeCancelled("Transcoding was canceled")
         if return_code != 0:

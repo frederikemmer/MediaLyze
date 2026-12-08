@@ -327,7 +327,10 @@ describe("TranscodingPage", () => {
     const retry = vi.spyOn(api, "startFileTranscode")
       .mockResolvedValueOnce(createJob(6, { status: "queued" }))
       .mockRejectedValueOnce(new Error("Blocked"));
-    const reset = vi.spyOn(api, "resetTranscodeJobAutomation").mockResolvedValue(undefined);
+    let completeReset!: () => void;
+    const reset = vi.spyOn(api, "resetTranscodeJobAutomation").mockReturnValue(
+      new Promise<void>((resolve) => { completeReset = resolve; }),
+    );
     vi.spyOn(window, "confirm").mockReturnValue(true);
     renderPage();
 
@@ -341,6 +344,8 @@ describe("TranscodingPage", () => {
     expect(within(actions).queryByRole("button", { name: "Retry selected" })).not.toBeInTheDocument();
     fireEvent.click(within(actions).getByRole("button", { name: "Reset automation" }));
     await waitFor(() => expect(reset).toHaveBeenCalledWith(3));
+    expect(screen.getByText("Processing jobs… 0 of 1 finished")).toBeInTheDocument();
+    completeReset();
     await waitFor(() => expect(actions).not.toBeInTheDocument());
 
     fireEvent.click(selectAll);
