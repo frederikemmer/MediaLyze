@@ -1235,7 +1235,7 @@ def _condition_trace(media_file: MediaFile, node: TranscodeConditionGroup | Tran
     )
 
 
-def search_transcode_rule_assets(db: Session, query: str) -> list[TranscodeRuleTestAsset]:
+def search_transcode_rule_assets(db: Session, query: str, library_ids: list[int] | None = None) -> list[TranscodeRuleTestAsset]:
     query = query.strip()
     if not query:
         return []
@@ -1268,9 +1268,10 @@ def search_transcode_rule_assets(db: Session, query: str) -> list[TranscodeRuleT
         (or_(*(field.istartswith(query, autoescape=True) for field in fields)), 1),
         else_=2,
     )
+    scope = [] if library_ids is None else [MediaFile.library_id.in_(library_ids)]
     rows = db.execute(
         select(MediaFile.id, filename, title.label("title"), MediaFile.library_id)
-        .where(or_(*contains))
+        .where(*scope, or_(*contains))
         .order_by(rank, func.lower(filename), MediaFile.id)
         .limit(5)
     )

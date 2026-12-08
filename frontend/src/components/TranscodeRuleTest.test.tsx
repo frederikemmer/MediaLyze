@@ -27,7 +27,7 @@ it("searches for a file and renders the server trace before the output without s
   const input = screen.getByRole("textbox", { name: "Find file" });
   fireEvent.change(input, { target: { value: "S01" } });
   const choice = await screen.findByRole("button", { name: /An episode · S01E01\.mkv/ });
-  expect(search).toHaveBeenCalledWith("S01", expect.any(AbortSignal));
+  expect(search).toHaveBeenCalledWith("S01", [3], expect.any(AbortSignal));
   fireEvent.keyDown(input, { key: "ArrowDown" });
   expect(choice).toHaveFocus();
   fireEvent.click(choice);
@@ -39,4 +39,24 @@ it("searches for a file and renders the server trace before the output without s
   expect(within(trace).getByText("Does not match")).toBeInTheDocument();
   expect(trace.compareDocumentPosition(path) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(path).toHaveClass("jellyfin-status-badge");
+});
+
+it("discards the previous library’s results when the draft selection changes", async () => {
+  const search = vi.spyOn(api, "searchTranscodeRuleAssets")
+    .mockResolvedValueOnce([{ id: 1, library_id: 3, title: null, filename: "Movie.mkv" }])
+    .mockResolvedValueOnce([{ id: 2, library_id: 5, title: null, filename: "Episode.mkv" }]);
+  const draft = { profile_id: 1, output_mode: "transcode_output" as const, output_subfolder: "", conditions: null };
+  const { rerender } = render(<TranscodeRuleTest draft={{ ...draft, library_ids: [3] }} />);
+  const input = screen.getByRole("textbox", { name: "Find file" });
+  fireEvent.change(input, { target: { value: "mkv" } });
+  await screen.findByRole("button", { name: "Movie.mkv" });
+
+  rerender(<TranscodeRuleTest draft={{ ...draft, library_ids: [5] }} />);
+  expect(screen.queryByRole("button", { name: "Movie.mkv" })).not.toBeInTheDocument();
+  await screen.findByRole("button", { name: "Episode.mkv" });
+  expect(search).toHaveBeenLastCalledWith("mkv", [5], expect.any(AbortSignal));
+
+  rerender(<TranscodeRuleTest draft={{ ...draft, library_ids: [] }} />);
+  expect(input).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Episode.mkv" })).not.toBeInTheDocument();
 });

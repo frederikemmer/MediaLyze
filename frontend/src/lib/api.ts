@@ -3077,8 +3077,11 @@ export const api = {
     method: "POST",
     body: JSON.stringify({ confirm }),
   }),
-  searchTranscodeRuleAssets: (query: string, signal?: AbortSignal) =>
-    request<TranscodeRuleTestAsset[]>(`/transcoding/automation/test-assets?${new URLSearchParams({ q: query })}`, { signal }),
+  searchTranscodeRuleAssets: (query: string, libraryIds: number[], signal?: AbortSignal) => {
+    const params = new URLSearchParams({ q: query });
+    for (const id of libraryIds) params.append("library_ids", String(id));
+    return request<TranscodeRuleTestAsset[]>(`/transcoding/automation/test-assets?${params}`, { signal });
+  },
   testTranscodeRule: (payload: TranscodeRuleTestRequest, signal?: AbortSignal) =>
     request<TranscodeRuleTestResult>("/transcoding/automation/test-rule", { method: "POST", body: JSON.stringify(payload), signal }),
   previewTranscodeAutomation: (payload: TranscodeAutomationScope = {}) => request<TranscodeAutomationPreview>("/transcoding/automation/preview", {

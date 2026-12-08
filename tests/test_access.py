@@ -1903,6 +1903,7 @@ def test_reconstruction_checks_only_selected_scan_conflicts_and_hides_other_job_
 def test_rule_file_search_uses_only_titles_and_filenames_and_requires_owner(env):
     app, factory, _ = env
     library_id = library(factory, "automation-search")
+    other_library = library(factory, "other-search")
     owner = setup(app)
     with factory() as db:
         for index in range(7):
@@ -1911,6 +1912,10 @@ def test_rule_file_search_uses_only_titles_and_filenames_and_requires_owner(env)
                 relative_path=f"hidden-directory/Clip-{index}.mkv", extension="mkv",
                 size_bytes=10, mtime=1, episode_title="Find this title" if index == 1 else None,
             ))
+        db.add(MediaFile(
+            library_id=other_library, filename="Clip.mkv", relative_path="Clip.mkv",
+            extension="mkv", size_bytes=10, mtime=1,
+        ))
         db.commit()
 
     path = "/api/transcoding/automation/test-assets"
@@ -1918,6 +1923,11 @@ def test_rule_file_search_uses_only_titles_and_filenames_and_requires_owner(env)
     assert response.status_code == 200, response.text
     assert [(item["filename"], item["title"]) for item in response.json()] == [("Clip-1.mkv", "Find this title")]
     assert len(owner.get(path, params={"q": "clip"}).json()) == 5
+    scoped = owner.get(path, params={"q": "clip", "library_ids": library_id})
+    assert scoped.status_code == 200
+    assert len(scoped.json()) == 5
+    assert {item["library_id"] for item in scoped.json()} == {library_id}
+    assert owner.get(path, params={"q": "find this title", "library_ids": other_library}).json() == []
     assert owner.get(path, params={"q": "hidden-directory"}).json() == []
     assert owner.get(path, params={"q": "%"}).json() == []
     payload = {

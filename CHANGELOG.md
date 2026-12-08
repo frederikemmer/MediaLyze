@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Limit the automation rule test file search to the libraries selected in the draft.
+
 - Show progress for bulk transcode actions, reduce database contention during transcoding, and keep FFmpeg cancellation responsive while progress output is silent.
 
 - Highlight pending replacement approval beside the automation rule switch.

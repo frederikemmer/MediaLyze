@@ -3371,9 +3371,10 @@ def transcoding_rule_delete(
 @router.get("/transcoding/automation/test-assets", response_model=list[TranscodeRuleTestAsset])
 def transcoding_rule_test_assets(
     q: str = Query(min_length=1, max_length=512),
+    library_ids: list[int] | None = Query(default=None, max_length=256),
     db: Session = Depends(get_db_session),
 ) -> list[TranscodeRuleTestAsset]:
-    return search_transcode_rule_assets(db, q)
+    return search_transcode_rule_assets(db, q, library_ids)
 
 
 @router.post("/transcoding/automation/test-rule", response_model=TranscodeRuleTestRead)
