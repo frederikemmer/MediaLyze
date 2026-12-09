@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Fill the transcoding `{dynRange}` naming token with SDR for tagged SDR and conventional untagged 8-bit video, or Unknown when the selected stream is inconclusive.
+
 - Limit the automation rule test file search to the libraries selected in the draft.
 
 - Show progress for bulk transcode actions, reduce database contention during transcoding, and keep FFmpeg cancellation responsive while progress output is silent.

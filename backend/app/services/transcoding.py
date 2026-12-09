@@ -60,6 +60,7 @@ from backend.app.schemas.transcoding import (
     TranscodeVariantRead,
 )
 from backend.app.services.app_settings import get_app_settings
+from backend.app.services.ffprobe_parser import video_pixel_format_bit_depth
 from backend.app.services.languages import format_filename_language_code, format_stream_language_code, normalize_language_tag
 from backend.app.services.resolution_categories import classify_resolution_category
 from backend.app.services.spatial_audio import format_spatial_audio_profile
@@ -1827,6 +1828,39 @@ def _filename_frame_rate(value: float | None) -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".") + " fps"
 
 
+def _filename_dynamic_range(media_file: MediaFile, source: VideoStream | None, target: str) -> str:
+    if target != "preserve":
+        return {"sdr": "SDR", "hdr10": "HDR10", "hlg": "HLG", "dolby_vision": "Dolby Vision"}[target]
+    if source is None:
+        return "Unknown"
+    if source.hdr_type:
+        return source.hdr_type
+    if media_file.primary_video_hdr_type and source.stream_index == min(
+        stream.stream_index for stream in media_file.video_streams
+    ):
+        return media_file.primary_video_hdr_type
+
+    transfer = (source.color_transfer or "").strip().lower()
+    if transfer == "smpte2084":
+        return "HDR10"
+    if transfer == "arib-std-b67":
+        return "HLG"
+    if transfer in {
+        "bt709", "gamma22", "gamma28", "smpte170m", "smpte240m", "iec61966-2-1",
+        "iec61966-2-4", "bt1361e", "bt2020-10", "bt2020-12",
+    }:
+        return "SDR"
+    if transfer in {"", "unknown", "unspecified", "reserved"}:
+        bit_depth = source.bit_depth or video_pixel_format_bit_depth(source.pix_fmt)
+        wide_gamut = any(
+            (value or "").strip().lower().startswith("bt2020")
+            for value in (source.color_primaries, source.color_space)
+        )
+        if bit_depth == 8 and not wide_gamut:
+            return "SDR"
+    return "Unknown"
+
+
 def _direct_folder_name(media_file: MediaFile) -> str:
     relative_path = Path(str(media_file.relative_path).replace("\\", "/"))
     parent = relative_path.parent
@@ -1842,14 +1876,15 @@ def _token_values(
     resolution_categories=None,
 ) -> dict[str, str]:
     primary_video = next((item for item in plan.video_streams if item.action != TranscodeStreamAction.drop), None)
-    source_video = next(
+    selected_video = next(
         (
             item
             for item in media_file.video_streams
             if primary_video is not None and item.stream_index == primary_video.stream_index
         ),
         None,
-    ) or (media_file.video_streams[0] if media_file.video_streams else None)
+    )
+    source_video = selected_video or (media_file.video_streams[0] if media_file.video_streams else None)
     width = primary_video.width if primary_video and primary_video.width else (source_video.width if source_video else None)
     height = primary_video.height if primary_video and primary_video.height else (source_video.height if source_video else None)
     codec = (
@@ -1950,7 +1985,7 @@ def _token_values(
         "releaseYear": "" if plan.filename_release_year is None else str(plan.filename_release_year),
         "resolution": f"{width}x{height}" if width and height else "",
         "resolutionCategory": resolution_category.label if resolution_category else "",
-        "dynRange": plan.dynamic_range if plan.dynamic_range != "preserve" else (media_file.primary_video_hdr_type or ""),
+        "dynRange": _filename_dynamic_range(media_file, selected_video, plan.dynamic_range),
         "codec": (codec or "").upper(),
         "audioLanguages": metadata_separator.join(sorted(audio_languages)),
         "audioCodecs": metadata_separator.join(sorted(value for value in audio_codecs if value)),

@@ -420,6 +420,55 @@ def test_validation_forwards_video_speed_preset(monkeypatch, tmp_path) -> None:
     assert validation.ffmpeg_arguments[preset_index + 1] == "slow"
 
 
+@pytest.mark.parametrize(
+    "transfer, pixel_format, bit_depth, primaries, hdr_type, target, expected",
+    [
+        ("bt709", "yuv420p10le", 10, "bt709", None, "preserve", "SDR"),
+        (None, "yuv420p", 8, None, None, "preserve", "SDR"),
+        ("unknown", "yuvj420p", None, None, None, "preserve", "SDR"),
+        (None, "yuv420p10le", 10, None, None, "preserve", "Unknown"),
+        (None, "yuv420p", 8, "bt2020", None, "preserve", "Unknown"),
+        ("smpte2084", "yuv420p10le", 10, "bt2020", None, "preserve", "HDR10"),
+        ("arib-std-b67", "yuv420p10le", 10, "bt2020", None, "preserve", "HLG"),
+        ("smpte2084", "yuv420p10le", 10, "bt2020", "HDR10+", "preserve", "HDR10+"),
+        ("bt709", "yuv420p", 8, "bt709", "Dolby Vision", "preserve", "Dolby Vision"),
+        ("smpte2084", "yuv420p10le", 10, "bt2020", "HDR10", "sdr", "SDR"),
+    ],
+)
+def test_dynamic_range_templates_use_selected_video_stream(
+    tmp_path, transfer, pixel_format, bit_depth, primaries, hdr_type, target, expected,
+) -> None:
+    factory = _session_factory()
+    with factory() as db:
+        media_file = _media_file(db, tmp_path)
+        media_file.relative_path = "Source/Movie.mkv"
+        media_file.video_streams.append(
+            VideoStream(
+                stream_index=10,
+                codec="hevc",
+                color_transfer=transfer,
+                color_primaries=primaries,
+                pix_fmt=pixel_format,
+                bit_depth=bit_depth,
+                hdr_type=hdr_type,
+            )
+        )
+        plan = _compatibility_plan()
+        plan.video_streams = [
+            TranscodeStreamPlan(stream_index=0, action="drop"),
+            plan.video_streams[0].model_copy(update={"stream_index": 10}),
+        ]
+        plan.dynamic_range = target
+        plan.filename_template_override = True
+        plan.filename_template = "{sourceName} [{dynRange}]"
+        plan.folder_format_enabled = True
+        plan.folder_template_override = True
+        plan.folder_template = "{folderName} [{dynRange}]"
+
+        assert transcoding.render_output_filename(media_file, plan) == f"Movie [{expected}].mp4"
+        assert transcoding.render_output_folder_name(media_file, plan) == f"Source [{expected}]"
+
+
 def test_filename_template_can_include_selected_subtitle_languages(monkeypatch, tmp_path) -> None:
     factory = _session_factory()
     monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())

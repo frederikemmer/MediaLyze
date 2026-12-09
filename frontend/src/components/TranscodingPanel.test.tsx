@@ -533,6 +533,23 @@ describe("TranscodingPanel", () => {
     await waitFor(() => expect(api.cancelTranscodeJob).toHaveBeenCalledWith(5));
   });
 
+  it.each([[8, "SDR"], [10, "Unknown"]])(
+    "previews %s-bit untagged video as %s",
+    async (bitDepth, label) => {
+      vi.mocked(api.fileTranscode).mockResolvedValue({
+        ...payload,
+        original: { ...payload.original, dynamic_range: null },
+      });
+      renderTranscodingPanel({
+        ...file,
+        hdr_type: null,
+        video_streams: [{ ...file.video_streams[0], bit_depth: bitDepth }],
+      });
+
+      expect(await screen.findByText(`Movie [3840x2160, ${label}, HEVC] [en].mp4`)).toBeInTheDocument();
+    },
+  );
+
   it("previews the generated filename and supports metadata tokens with a custom divider", async () => {
     renderTranscodingPanel();
     await screen.findByRole("region", { name: "Source summary" });

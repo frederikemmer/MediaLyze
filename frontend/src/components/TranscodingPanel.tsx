@@ -372,6 +372,44 @@ function cleanFolderNameStem(stem: string, plan: TranscodePlan): string {
   return stem.replace(new RegExp(pattern, "g"), "").replace(/\s+/g, " ").trim().replace(/^[ ._-]+|[ ._-]+$/g, "");
 }
 
+// Keep the live preview aligned with the backend's naming token.
+function filenameDynamicRange(
+  target: TranscodePlan["dynamic_range"],
+  source: MediaFileDetail["video_streams"][number] | undefined,
+  primaryHdr: string | null | undefined,
+): string {
+  if (target !== "preserve") {
+    return { sdr: "SDR", hdr10: "HDR10", hlg: "HLG", dolby_vision: "Dolby Vision" }[target];
+  }
+  if (!source) return "Unknown";
+  const hdr = source.hdr_type || primaryHdr;
+  if (hdr) return hdr;
+
+  const transfer = source.color_transfer?.trim().toLowerCase() ?? "";
+  if (transfer === "smpte2084") return "HDR10";
+  if (transfer === "arib-std-b67") return "HLG";
+  if (["bt709", "gamma22", "gamma28", "smpte170m", "smpte240m", "iec61966-2-1",
+    "iec61966-2-4", "bt1361e", "bt2020-10", "bt2020-12"].includes(transfer)) return "SDR";
+  if (["", "unknown", "unspecified", "reserved"].includes(transfer)) {
+    const eightBitFormats = [
+      "yuv420p", "yuv422p", "yuv444p", "yuv410p", "yuv411p", "yuv440p",
+      "yuvj420p", "yuvj422p", "yuvj444p", "yuvj440p", "yuvj411p",
+      "yuva420p", "yuva422p", "yuva444p", "nv12", "nv21", "nv16", "nv24", "nv42",
+      "yuyv422", "uyvy422", "yvyu422", "uyyvyy411",
+      "rgb24", "bgr24", "argb", "rgba", "abgr", "bgra", "0rgb", "rgb0", "0bgr", "bgr0",
+      "gbrp", "gbrap", "gray", "gray8", "ya8",
+    ];
+    const eightBit = source.bit_depth
+      ? source.bit_depth === 8
+      : eightBitFormats.includes(source.pix_fmt?.trim().toLowerCase() ?? "");
+    const wideGamut = [source.color_primaries, source.color_space].some(
+      (value) => value?.trim().toLowerCase().startsWith("bt2020"),
+    );
+    if (eightBit && !wideGamut) return "SDR";
+  }
+  return "Unknown";
+}
+
 function filenamePreviewValues(
   file: MediaFileDetail,
   data: FileTranscode,
@@ -381,7 +419,11 @@ function filenamePreviewValues(
   kind: FormattingKind = "filename",
 ): Record<string, string> {
   const primaryPlan = plan.video_streams.find((stream) => stream.action !== "drop");
-  const sourceVideo = file.video_streams.find((stream) => stream.stream_index === primaryPlan?.stream_index) ?? file.video_streams[0];
+  const selectedVideo = file.video_streams.find((stream) => stream.stream_index === primaryPlan?.stream_index);
+  const sourceVideo = selectedVideo ?? file.video_streams[0];
+  const primaryHdr = file.video_streams.some((stream) => selectedVideo && stream.stream_index < selectedVideo.stream_index)
+    ? null
+    : data.original.dynamic_range ?? file.hdr_type;
   const width = primaryPlan?.width ?? sourceVideo?.width ?? data.original.width;
   const height = primaryPlan?.height ?? sourceVideo?.height ?? data.original.height;
   const codec = primaryPlan?.action === "encode"
@@ -470,9 +512,7 @@ function filenamePreviewValues(
       : connectorReleaseYear(connectorSources),
     resolution: width && height ? `${width}x${height}` : "",
     resolutionCategory: resolutionCategory?.label ?? "",
-    dynRange: plan.dynamic_range === "preserve"
-      ? data.original.dynamic_range ?? file.hdr_type ?? ""
-      : plan.dynamic_range,
+    dynRange: filenameDynamicRange(plan.dynamic_range, selectedVideo, primaryHdr),
     codec: (codec ?? "").toUpperCase(),
     audioLanguages: audioLanguages.join(metadataSeparator),
     audioCodecs,

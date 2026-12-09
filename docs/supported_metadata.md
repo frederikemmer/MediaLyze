@@ -283,6 +283,8 @@ External-source and playback sections depend on matched capable connectors. Sync
 | HDR10 | SMPTE 2084 without HDR10+ markers |
 | `null` | no known HDR signature |
 
+Transcode filename and folder templates derive their `{dynRange}` label from the selected video stream and the transcode plan. See [transcode formatting](transcoding.md) for the SDR and Unknown fallback rules.
+
 ### 5.2 Audio spatial profile classification
 
 | Output | Detection basis |
