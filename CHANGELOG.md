@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Update React Router and the desktop packaging toolchain to address Dependabot alerts for React Router, glob, cross-spawn, minimatch, and tar.
+
 ## v0.21.0
 
 This release adds scan-driven transcoding rules, reusable presets, and the option to remove bad scans from library history.
