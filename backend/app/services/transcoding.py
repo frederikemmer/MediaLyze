@@ -2596,8 +2596,10 @@ def resolve_transcode_plan_encoders(
             previous_encoder = decision.encoder
             decision.encoder = selected.name
             # A preset belongs to an encoder family.  Do not forward a preset
-            # chosen for the origin's encoder to a different target worker.
-            if kind == "video" and (force_auto or previous_encoder != selected.name):
+            # chosen for the origin's explicit encoder to a different target
+            # encoder.  Plans without an explicit encoder carry the preset for
+            # the user-facing codec, so keep it for the resolved encoder.
+            if kind == "video" and previous_encoder is not None and previous_encoder != selected.name:
                 decision.preset = None
             if kind == "video" and selected.hardware and not _encoder_quality_spec(selected.name):
                 # VideoToolbox and future hardware encoders may be bitrate-only;

@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Keep the selected video speed preset when a transcode plan resolves its encoder automatically.
 - Update React Router and the desktop packaging toolchain to address Dependabot alerts for React Router, glob, cross-spawn, minimatch, and tar.
 
 ## v0.21.0
