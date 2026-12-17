@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Keep the selected video speed preset when resolving encoders automatically, offer encoder-specific choices in saved presets, and warn when falling back to the encoder default for incompatible values ([#206](https://github.com/frederikemmer/MediaLyze/issues/206)).
 - Update React Router and the desktop packaging toolchain to address Dependabot alerts for React Router, glob, cross-spawn, minimatch, and tar.
 
 ## v0.21.0

@@ -2288,7 +2288,8 @@ def _append_stream_options(
         if decision.level:
             arguments.extend([f"-level:{specifier}", decision.level])
         if decision.preset and hardware_backend not in {"vaapi", "videotoolbox"}:
-            arguments.extend([f"-preset:{specifier}", decision.preset])
+            option = "quality" if hardware_backend == "amf" else "preset"
+            arguments.extend([f"-{option}:{specifier}", decision.preset])
         if decision.gop_size:
             arguments.extend([f"-g:{specifier}", str(decision.gop_size)])
     language = decision.language or getattr(source, "language", None)
@@ -2521,6 +2522,24 @@ def _automatic_plan_device(
     return min(ranked)[1] if ranked else None
 
 
+def _supports_speed_preset(encoder: str, preset: str) -> bool:
+    # Validate on the executing worker, including plans from older clients.
+    if encoder == "libsvtav1":
+        return preset in {str(value) for value in range(14)}
+    if encoder.endswith("_nvenc"):
+        return preset in {
+            "p1", "p2", "p3", "p4", "p5", "p6", "p7", "default", "slow", "medium",
+            "fast", "hp", "hq", "bd", "ll", "llhq", "llhp", "lossless", "losslesshp",
+        }
+    if encoder.endswith("_amf"):
+        return preset in {"speed", "balanced", "quality"}
+    if encoder in {"libx264", "libx265"} or encoder.endswith("_qsv"):
+        if preset in {"ultrafast", "superfast", "placebo"}:
+            return encoder in {"libx264", "libx265"}
+        return preset in {"veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"}
+    return False
+
+
 def resolve_transcode_plan_encoders(
     plan: TranscodePlan,
     capabilities: TranscodeCapabilitiesRead,
@@ -2596,8 +2615,10 @@ def resolve_transcode_plan_encoders(
             previous_encoder = decision.encoder
             decision.encoder = selected.name
             # A preset belongs to an encoder family.  Do not forward a preset
-            # chosen for the origin's encoder to a different target worker.
-            if kind == "video" and (force_auto or previous_encoder != selected.name):
+            # chosen for the origin's explicit encoder to a different target
+            # encoder.  Plans without an explicit encoder carry the preset for
+            # the user-facing codec, so keep it for the resolved encoder.
+            if kind == "video" and previous_encoder is not None and previous_encoder != selected.name:
                 decision.preset = None
             if kind == "video" and selected.hardware and not _encoder_quality_spec(selected.name):
                 # VideoToolbox and future hardware encoders may be bitrate-only;
@@ -2728,6 +2749,15 @@ def validate_transcode_plan(
         if connector_value is not None or getattr(plan, f"filename_{field}") is None:
             setattr(plan, f"filename_{field}", connector_value if connector_value is not None else local_value)
     warnings: list[str] = []
+    for video in plan.video_streams:
+        if video.action != "encode" or not video.encoder or not video.preset:
+            continue
+        if not _supports_speed_preset(video.encoder, video.preset):
+            warnings.append(
+                f"Video stream {video.stream_index}: speed preset '{video.preset}' is not "
+                f"supported by {video.encoder}. Using the encoder default."
+            )
+            video.preset = None
     kept: list[str] = []
     changed: list[str] = []
     removed: list[str] = []
