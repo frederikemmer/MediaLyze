@@ -2193,6 +2193,8 @@
     "qualityHelpAria": "Explain quality control",
     "qualityHelp": "Lower values mean higher quality and usually larger files. This encoder uses {{mode}} from {{min}} to {{max}}; the default is {{default}}. Typical guidance: {{guidance}}",
     "qualityGuidance": { "libx264": "18–22 high quality, 23–28 balanced, 29+ smaller files", "libx265": "20–24 high quality, 25–30 balanced, 31+ smaller files", "av1": "24–30 high quality, 31–38 balanced, 39+ smaller files", "hardware": "18–24 high quality, 25–32 balanced, 33+ smaller files", "globalQuality": "For QSV ICQ, 18–28 is a useful starting range; VAAPI codec-native indexes vary, so start near the default and compare", "default": "start near the default and compare the result" },
+    "encoderDefault": "Encoder default",
+    "savedSpeedValue": "Saved value",
     "speedPreset": "Speed preset",
     "presetHelpAria": "Explain encoding speed preset",
     "presetHelp": "Faster presets reduce encoding time but usually reduce compression efficiency and increase file size. {{guidance}}",

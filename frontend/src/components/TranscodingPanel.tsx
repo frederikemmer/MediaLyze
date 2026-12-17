@@ -1,3 +1,4 @@
+import { encoderPresetFamily, encoderPresetOptions, type PresetFamily } from "../lib/transcode-speed-presets";
 import { identityGeneration } from "../lib/access-session";
 import { AudioLines, Captions, Check, ChevronDown, ChevronRight, CircleAlert, Copy, ExternalLink, Film, LoaderCircle, Play, Plus, RefreshCw, Save, Search, Square, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -178,9 +179,6 @@ function filenameFrameRateValue(value: number | null | undefined): string {
 type StreamKind = (typeof STREAM_KINDS)[number];
 type QualityMode = "crf" | "cq" | "qp" | "global_quality";
 type QualitySpec = { mode: QualityMode; min: number; max: number; default: number; step: number };
-type PresetFamily = "x264" | "qsv" | "nvenc" | "amf" | "svtav1" | "generic";
-type PresetOption = { value: string; labelKey: string };
-
 function qualityRangeIsReversed(spec: QualitySpec): boolean {
   // CRF, CQ, QP, and FFmpeg's constant-quality/global-quality indexes all use
   // lower numeric values for higher quality in the encoder modes we expose.
@@ -221,61 +219,6 @@ const HARDWARE_QUALITY_SPECS: Record<string, QualitySpec> = {
 // families.  Keep the values curated instead of forwarding arbitrary option
 // text from the capability probe: the probe reports option names, but not a
 // reliable, portable list of accepted values.
-const X264_PRESETS: PresetOption[] = [
-  { value: "ultrafast", labelKey: "ultrafast" },
-  { value: "superfast", labelKey: "superfast" },
-  { value: "veryfast", labelKey: "veryfast" },
-  { value: "faster", labelKey: "faster" },
-  { value: "fast", labelKey: "fast" },
-  { value: "medium", labelKey: "medium" },
-  { value: "slow", labelKey: "slow" },
-  { value: "slower", labelKey: "slower" },
-  { value: "veryslow", labelKey: "veryslow" },
-];
-
-const QSV_PRESETS: PresetOption[] = [
-  { value: "veryfast", labelKey: "veryfast" },
-  { value: "faster", labelKey: "faster" },
-  { value: "fast", labelKey: "fast" },
-  { value: "medium", labelKey: "medium" },
-  { value: "slow", labelKey: "slow" },
-  { value: "slower", labelKey: "slower" },
-  { value: "veryslow", labelKey: "veryslow" },
-];
-
-const NVENC_PRESETS: PresetOption[] = [
-  { value: "p1", labelKey: "p1" },
-  { value: "p2", labelKey: "p2" },
-  { value: "p3", labelKey: "p3" },
-  { value: "p4", labelKey: "p4" },
-  { value: "p5", labelKey: "p5" },
-  { value: "p6", labelKey: "p6" },
-  { value: "p7", labelKey: "p7" },
-];
-
-const AMF_PRESETS: PresetOption[] = [
-  { value: "speed", labelKey: "speed" },
-  { value: "balanced", labelKey: "balanced" },
-  { value: "quality", labelKey: "qualityFirst" },
-];
-
-const SVT_AV1_PRESETS: PresetOption[] = [
-  { value: "0", labelKey: "svt0" },
-  { value: "2", labelKey: "svt2" },
-  { value: "4", labelKey: "svt4" },
-  { value: "6", labelKey: "svt6" },
-  { value: "8", labelKey: "svt8" },
-  { value: "10", labelKey: "svt10" },
-  { value: "12", labelKey: "svt12" },
-  { value: "13", labelKey: "svt13" },
-];
-
-const GENERIC_PRESETS: PresetOption[] = [
-  { value: "fast", labelKey: "fast" },
-  { value: "medium", labelKey: "medium" },
-  { value: "slow", labelKey: "slow" },
-];
-
 const AUDIO_BITRATES: Record<string, number[]> = {
   aac: [64_000, 96_000, 128_000, 160_000, 192_000, 256_000, 320_000],
   libfdk_aac: [64_000, 96_000, 128_000, 160_000, 192_000, 256_000, 320_000],
@@ -610,32 +553,6 @@ function encoderQualitySpec(encoder: TranscodeEncoderCapability | undefined): Qu
   const defaultValue = encoder?.quality_default ?? fallback?.default ?? 23;
   const step = encoder?.quality_step ?? fallback?.step ?? 1;
   return { mode, min, max, default: defaultValue, step };
-}
-
-function encoderPresetFamily(encoder: TranscodeEncoderCapability | undefined): PresetFamily | null {
-  if (!encoder || !encoder.options.some((option) => option.toLowerCase() === "preset")) return null;
-  const name = encoder.name.toLowerCase();
-  // VAAPI currently ignores `preset` in the backend command builder; do not
-  // expose a control that would look active while having no effect.
-  if (name.endsWith("_vaapi")) return null;
-  if (name === "libx264" || name === "libx265") return "x264";
-  if (name === "libsvtav1") return "svtav1";
-  if (name.endsWith("_qsv")) return "qsv";
-  if (name.endsWith("_nvenc")) return "nvenc";
-  if (name.endsWith("_amf")) return "amf";
-  return "generic";
-}
-
-function encoderPresetOptions(encoder: TranscodeEncoderCapability | undefined): PresetOption[] {
-  switch (encoderPresetFamily(encoder)) {
-    case "x264": return X264_PRESETS;
-    case "qsv": return QSV_PRESETS;
-    case "nvenc": return NVENC_PRESETS;
-    case "amf": return AMF_PRESETS;
-    case "svtav1": return SVT_AV1_PRESETS;
-    case "generic": return GENERIC_PRESETS;
-    default: return [];
-  }
 }
 
 function defaultPresetForEncoder(encoder: TranscodeEncoderCapability | undefined): string | null {

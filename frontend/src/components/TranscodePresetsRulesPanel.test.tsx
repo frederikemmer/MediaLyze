@@ -364,6 +364,21 @@ describe("TranscodePresetsRulesPanel", () => {
     expect(screen.queryByText("Used by automatic rules")).not.toBeInTheDocument();
   });
 
+  it("groups speed presets by encoder and resets the choice when switching codecs", async () => {
+    render(<TranscodePresetsRulesPanel capabilityMatrix={() => null} acceleratorsTooltip={null} standaloneTab="presets" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit My preset" }));
+    fireEvent.change(screen.getByRole("combobox", { name: /Action for stream/ }), { target: { value: "convert" } });
+    const speed = screen.getByRole("combobox", { name: "Speed preset" });
+    expect(speed).toHaveValue("");
+    fireEvent.change(speed, { target: { value: "slow" } });
+    expect(speed).toHaveValue("slow");
+    fireEvent.change(screen.getByRole("combobox", { name: "Target codec" }), { target: { value: "av1" } });
+    expect(speed).toHaveValue("");
+    expect(speed.querySelector('option[value="ultrafast"]')).toBeNull();
+    expect(speed.querySelector('optgroup[label="SVT-AV1"] option[value="6"]')).toBeInTheDocument();
+    expect(speed.querySelector('optgroup[label="NVIDIA NVENC"] option[value="p5"]')).toBeInTheDocument();
+  });
+
   it("keeps stream language rules separate and leaves formatting to its own presets", async () => {
     const inUse = { ...custom, rule_impact: {
       token: "confirmed-token", total: 1, rules: [{ id: 6, name: "Archive library", enabled: true }],

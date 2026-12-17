@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 - Fill the transcoding `{dynRange}` naming token with SDR for tagged SDR and conventional untagged 8-bit video, or Unknown when the selected stream is inconclusive.
 
+- Keep the selected video speed preset when resolving encoders automatically, offer encoder-specific choices in saved presets, and warn when falling back to the encoder default for incompatible values ([#206](https://github.com/frederikemmer/MediaLyze/issues/206)).
+
 - Limit the automation rule test file search to the libraries selected in the draft.
 
 - Show progress for bulk transcode actions, reduce database contention during transcoding, and keep FFmpeg cancellation responsive while progress output is silent.
