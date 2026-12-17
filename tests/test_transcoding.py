@@ -367,20 +367,6 @@ def test_copy_stream_does_not_emit_encoder_profile() -> None:
     assert "-profile:v:0" not in arguments
 
 
-def test_validation_forwards_video_speed_preset(monkeypatch, tmp_path) -> None:
-    factory = _session_factory()
-    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
-    with factory() as db:
-        media_file = _media_file(db, tmp_path)
-        plan = _compatibility_plan()
-        plan.video_streams[0].preset = "slow"
-        validation = transcoding.validate_transcode_plan(db, _settings(tmp_path), media_file, plan)
-
-    assert validation.valid is True
-    preset_index = validation.ffmpeg_arguments.index("-preset:v:0")
-    assert validation.ffmpeg_arguments[preset_index + 1] == "slow"
-
-
 @pytest.mark.parametrize("target_mode", ["local", "automatic"])
 def test_validation_keeps_video_speed_preset_for_auto_resolved_encoder(monkeypatch, tmp_path, target_mode) -> None:
     factory = _session_factory()
@@ -416,6 +402,48 @@ def test_resolution_drops_preset_chosen_for_a_different_explicit_encoder() -> No
     assert not errors
     assert resolved.video_streams[0].encoder == "h264_nvenc"
     assert resolved.video_streams[0].preset is None
+
+
+@pytest.mark.parametrize(("encoder", "preset", "expected"), [
+    (None, "ultrafast", None),
+    (None, "p5", "p5"),
+    ("h264_nvenc", "p4", "p4"),
+])
+def test_automatic_hardware_speed_preset(monkeypatch, tmp_path, encoder, preset, expected):
+    capabilities = _selection_capabilities()
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *a, **kw: capabilities)
+    with _session_factory()() as db:
+        media_file = _media_file(db, tmp_path)
+        plan = _compatibility_plan()
+        plan.container = "mkv"
+        plan.target_mode = "automatic"
+        plan.execution_mode = "hardware_required"
+        plan.target_device_id = "nvidia"
+        plan.audio_streams = []
+        plan.subtitle_streams = []
+        video = plan.video_streams[0]
+        video.encoder = encoder
+        video.preset = preset
+        result = transcoding.validate_transcode_plan(db, _settings(tmp_path), media_file, plan)
+        assert result.valid, result.errors
+        assert result.normalized_plan.video_streams[0].encoder == "h264_nvenc"
+        assert result.normalized_plan.video_streams[0].preset == expected
+        assert ("-preset:v:0" in result.ffmpeg_arguments) == (expected is not None)
+        assert any("speed preset" in w for w in result.warnings) == (expected is None)
+
+
+def test_validation_forwards_video_speed_preset(monkeypatch, tmp_path) -> None:
+    factory = _session_factory()
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
+    with factory() as db:
+        media_file = _media_file(db, tmp_path)
+        plan = _compatibility_plan()
+        plan.video_streams[0].preset = "slow"
+        validation = transcoding.validate_transcode_plan(db, _settings(tmp_path), media_file, plan)
+
+    assert validation.valid is True
+    preset_index = validation.ffmpeg_arguments.index("-preset:v:0")
+    assert validation.ffmpeg_arguments[preset_index + 1] == "slow"
 
 
 def test_filename_template_can_include_selected_subtitle_languages(monkeypatch, tmp_path) -> None:

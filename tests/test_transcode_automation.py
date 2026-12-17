@@ -63,6 +63,40 @@ def _condition_group(*children, operator: str = "and") -> TranscodeConditionGrou
     return TranscodeConditionGroup(operator=operator, children=list(children))
 
 
+@pytest.mark.parametrize(("codec", "preset", "expected"), [
+    ("hevc", "slow", "slow"),
+    ("av1", "medium", None),
+    ("av1", "6", "6"),
+])
+def test_saved_speed_preset_reaches_worker_arguments(monkeypatch, tmp_path, codec, preset, expected):
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *a, **kw: _capabilities())
+    with _session_factory()() as db:
+        media_file = _media_file(db, tmp_path)
+        definition = _profile_definition()
+        definition.container = "mkv"
+        definition.video_rules = [
+            TranscodePresetStreamRule(action="convert", codec=codec, crf=23, preset=preset)
+        ]
+        profile = TranscodePreset(name="Speed", definition=definition.model_dump(mode="json"))
+        db.add(profile)
+        db.commit()
+        plan = automation.materialize_transcode_preset(
+            profile, media_file, _capabilities(), get_app_settings(db, settings),
+        )
+        plan.video_streams[0].encoder = None  # File detail requests automatic resolution.
+        result = transcoding.validate_transcode_plan(db, settings, media_file, plan)
+        assert result.valid, result.errors
+        assert result.normalized_plan.video_streams[0].preset == expected
+        assert profile.definition["video_rules"][0]["preset"] == preset
+        args = result.ffmpeg_arguments
+        if expected is None:
+            assert "-preset:v:0" not in args
+            assert any("medium" in w and "libsvtav1" in w for w in result.warnings)
+        else:
+            assert args[args.index("-preset:v:0") + 1] == expected
+
+
 def test_saved_profile_schema_is_stream_index_free() -> None:
     with pytest.raises(ValidationError):
         TranscodePresetDefinition(video_rules=[{"stream_index": 0}])
