@@ -1,3 +1,4 @@
+import { savedPresetGroups } from "../lib/transcode-speed-presets";
 import { identityGeneration } from "../lib/access-session";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Ban, Clock3, Copy, Gauge, ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, RefreshCw, Save, Search, ShieldCheck, Star, Trash2, Unplug, X } from "lucide-react";
@@ -288,7 +289,7 @@ function emptyStreamRule(kind: PresetRuleKind): TranscodePresetStreamRule {
     pixel_format: null,
     profile: null,
     level: null,
-    preset: kind === "video" ? "medium" : null,
+    preset: null,
     gop_size: null,
     language: null,
     title: null,
@@ -417,7 +418,7 @@ function PresetDefinitionEditor({
     const codecs = compatiblePresetCodecs(kind, definition.container);
     const fallback = kind === "video" ? "hevc" : kind === "subtitle" || kind === "external" ? "subrip" : "aac";
     return (
-      <select className="settings-choice-input transcode-control" value={rule.codec ?? fallback} aria-label={t("transcoding.targetCodec")} onChange={(event) => patchRule({ codec: event.target.value })}>
+      <select className="settings-choice-input transcode-control" value={rule.codec ?? fallback} aria-label={t("transcoding.targetCodec")} onChange={(event) => patchRule({ codec: event.target.value, ...(kind === "video" ? { encoder: null, preset: null } : {}) })}>
         {codecs.map((codec) => <option key={codec} value={codec}>{presetCodecLabels[codec] ?? codec}</option>)}
       </select>
     );
@@ -432,6 +433,7 @@ function PresetDefinitionEditor({
     usedLanguages?: Set<string>,
   ) => {
     const action = actionForUi(rule.action);
+    const groups = kind === "video" ? savedPresetGroups(rule, definition.execution_mode) : [];
     const ActionIcon = rule.action === "convert" ? RefreshCw : rule.action === "remove" ? Ban : Copy;
     const customLanguage = normalizeLanguageTag(customLanguageDrafts[rowKey] ?? "");
     const canAddCustomLanguage = Boolean(customLanguage && !usedLanguages?.has(customLanguage));
@@ -489,8 +491,20 @@ function PresetDefinitionEditor({
                 </label>
                 <label className="transcode-control-field transcode-preset-field">
                   <span className="transcode-field-label">{t("transcoding.speedPreset")}</span>
-                  <select className="settings-choice-input transcode-control" value={rule.preset ?? "medium"} onChange={(event) => patchRule({ preset: event.target.value })}>
-                    {["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"].map((value) => <option key={value} value={value}>{value}</option>)}
+                  <select className="settings-choice-input transcode-control" disabled={!groups.length && !rule.preset}
+                    value={rule.preset ?? ""} onChange={(event) => patchRule({ preset: event.target.value || null })}>
+                    <option value="">{t("transcoding.encoderDefault")}</option>
+                    {rule.preset && !groups.some(group => group.options.some(option => option.value === rule.preset)) &&
+                      <option value={rule.preset} disabled>{rule.preset} · {t("transcoding.savedSpeedValue")}</option>}
+                    {groups.map(group => (
+                      <optgroup key={group.label} label={group.label}>
+                        {group.options.map(option => (
+                          <option key={option.value} value={option.value}>
+                            {option.value} · {t(`transcoding.presetValues.${option.labelKey}`)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
                   </select>
                 </label>
                 <label className="transcode-control-field transcode-resolution-field">
