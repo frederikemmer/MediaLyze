@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.core.config import Settings
@@ -231,6 +231,45 @@ def test_plan_rejects_raw_or_unknown_ffmpeg_arguments() -> None:
         raise AssertionError("Unknown raw FFmpeg arguments were accepted")
 
 
+@pytest.mark.parametrize(
+    ("action", "codec", "encoder", "expected_encoder"),
+    [
+        ("copy", None, None, "srt"),
+        ("keep", None, None, "srt"),
+        ("encode", "mov_text", None, "srt"),
+        ("encode", None, "mov_text", "srt"),
+        ("drop", None, None, None),
+    ],
+)
+def test_mkv_automatically_converts_mov_text_subtitles(
+    monkeypatch, tmp_path, action, codec, encoder, expected_encoder
+) -> None:
+    factory = _session_factory()
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
+    with factory() as db:
+        media_file = _media_file(db, tmp_path)
+        media_file.subtitle_streams[0].codec = "mov_text"
+        plan = _compatibility_plan()
+        plan.container = "mkv"
+        plan.subtitle_streams = [
+            TranscodeStreamPlan(stream_index=2, action=action, codec=codec, encoder=encoder, language="de")
+        ]
+        validation = transcoding.validate_transcode_plan(db, _settings(tmp_path), media_file, plan)
+
+    assert validation.valid, validation.errors
+    subtitle = validation.normalized_plan.subtitle_streams[0]
+    assert subtitle.language == "de"
+    assert plan.subtitle_streams[0].action == action
+    if expected_encoder is None:
+        assert subtitle.action == "drop"
+        assert "-c:s:0" not in validation.ffmpeg_arguments
+    else:
+        assert subtitle.action == "encode"
+        assert subtitle.codec == "subrip"
+        codec_index = validation.ffmpeg_arguments.index("-c:s:0")
+        assert validation.ffmpeg_arguments[codec_index + 1] == expected_encoder
+
+
 def test_validation_builds_explicit_maps_and_clean_filename(monkeypatch, tmp_path) -> None:
     factory = _session_factory()
     monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
@@ -444,6 +483,55 @@ def test_validation_forwards_video_speed_preset(monkeypatch, tmp_path) -> None:
     assert validation.valid is True
     preset_index = validation.ffmpeg_arguments.index("-preset:v:0")
     assert validation.ffmpeg_arguments[preset_index + 1] == "slow"
+
+
+@pytest.mark.parametrize(
+    "transfer, pixel_format, bit_depth, primaries, hdr_type, target, expected",
+    [
+        ("bt709", "yuv420p10le", 10, "bt709", None, "preserve", "SDR"),
+        (None, "yuv420p", 8, None, None, "preserve", "SDR"),
+        ("unknown", "yuvj420p", None, None, None, "preserve", "SDR"),
+        (None, "yuv420p10le", 10, None, None, "preserve", "Unknown"),
+        (None, "yuv420p", 8, "bt2020", None, "preserve", "Unknown"),
+        ("smpte2084", "yuv420p10le", 10, "bt2020", None, "preserve", "HDR10"),
+        ("arib-std-b67", "yuv420p10le", 10, "bt2020", None, "preserve", "HLG"),
+        ("smpte2084", "yuv420p10le", 10, "bt2020", "HDR10+", "preserve", "HDR10+"),
+        ("bt709", "yuv420p", 8, "bt709", "Dolby Vision", "preserve", "Dolby Vision"),
+        ("smpte2084", "yuv420p10le", 10, "bt2020", "HDR10", "sdr", "SDR"),
+    ],
+)
+def test_dynamic_range_templates_use_selected_video_stream(
+    tmp_path, transfer, pixel_format, bit_depth, primaries, hdr_type, target, expected,
+) -> None:
+    factory = _session_factory()
+    with factory() as db:
+        media_file = _media_file(db, tmp_path)
+        media_file.relative_path = "Source/Movie.mkv"
+        media_file.video_streams.append(
+            VideoStream(
+                stream_index=10,
+                codec="hevc",
+                color_transfer=transfer,
+                color_primaries=primaries,
+                pix_fmt=pixel_format,
+                bit_depth=bit_depth,
+                hdr_type=hdr_type,
+            )
+        )
+        plan = _compatibility_plan()
+        plan.video_streams = [
+            TranscodeStreamPlan(stream_index=0, action="drop"),
+            plan.video_streams[0].model_copy(update={"stream_index": 10}),
+        ]
+        plan.dynamic_range = target
+        plan.filename_template_override = True
+        plan.filename_template = "{sourceName} [{dynRange}]"
+        plan.folder_format_enabled = True
+        plan.folder_template_override = True
+        plan.folder_template = "{folderName} [{dynRange}]"
+
+        assert transcoding.render_output_filename(media_file, plan) == f"Movie [{expected}].mp4"
+        assert transcoding.render_output_folder_name(media_file, plan) == f"Source [{expected}]"
 
 
 def test_filename_template_can_include_selected_subtitle_languages(monkeypatch, tmp_path) -> None:
@@ -864,6 +952,7 @@ def test_validation_maps_sidecars_cover_attachments_metadata_and_dispositions(mo
         sidecar = media_file.external_subtitles[0]
         plan = _compatibility_plan()
         plan.container = "mkv"
+        plan.subtitle_streams = [TranscodeStreamPlan(stream_index=2, action="copy")]
         plan.external_subtitles = [
             ExternalSubtitlePlan(subtitle_id=sidecar.id, action="encode", codec="srt", language="en")
         ]
@@ -1793,11 +1882,33 @@ def test_progress_without_time_or_frame_rate_remains_unknown() -> None:
     assert job.eta_seconds is None
 
 
-@pytest.mark.parametrize("prevent_growth", [False, True])
-def test_successful_execution_publishes_variant_without_touching_source(monkeypatch, tmp_path, prevent_growth) -> None:
+def test_transcode_speed_history_retains_whole_run_with_bounded_samples(monkeypatch) -> None:
+    start = transcoding.utc_now()
+    current = start
+    monkeypatch.setattr(transcoding, "utc_now", lambda: current)
+    job = TranscodeJob(speed="3.2x")
+    for seconds in range(1200):
+        current = start + timedelta(seconds=seconds)
+        transcoding.record_transcode_speed(job, final=seconds == 1199)
+
+    history = job.speed_history
+    assert len(history) <= 96
+    assert history[0] == [int(start.timestamp()), 3.2]
+    assert history[-1] == [int(current.timestamp()), 3.2]
+    assert all(later[0] - earlier[0] >= 10 for earlier, later in zip(history[:-2], history[1:-1]))
+
+
+@pytest.mark.parametrize("failure", [None, "output_growth", "progress_flush"])
+def test_execution_preserves_source(monkeypatch, tmp_path, failure) -> None:
     import backend.app.models.access  # Register the job authority table for isolated test runs.
 
     factory = _session_factory()
+    if failure == "progress_flush":
+        @event.listens_for(factory, "after_flush")
+        def fail_progress_flush(session, _flush_context):
+            if any(isinstance(job, TranscodeJob) and job.progress_percent == 50 for job in session.dirty):
+                raise RuntimeError("Unable to save progress")
+
     monkeypatch.setattr(transcoding, "SessionLocal", factory)
     monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
 
@@ -1817,8 +1928,9 @@ def test_successful_execution_publishes_variant_without_touching_source(monkeypa
                         assert running.speed is not None
                         assert running.eta_seconds is not None
 
-        def read(self):
-            return self.text
+        def read(self, _size=-1):
+            text, self.text = self.text, ""
+            return text
 
     class FakeProcess:
         def __init__(self, arguments, **kwargs) -> None:
@@ -1850,7 +1962,7 @@ def test_successful_execution_publishes_variant_without_touching_source(monkeypa
         plan.video_streams[0].frame_rate = 12
         job, _validation = transcoding.queue_transcode_job(
             db, _settings(tmp_path), media_file, plan,
-            rule_snapshot={"rule": {"prevent_output_growth": True}} if prevent_growth else None,
+            rule_snapshot={"rule": {"prevent_output_growth": True}} if failure == "output_growth" else None,
         )
         job_id = job.id
         output_path = Path(job.output_path_snapshot)
@@ -1861,9 +1973,10 @@ def test_successful_execution_publishes_variant_without_touching_source(monkeypa
         completed = db.get(TranscodeJob, job_id)
         variant = db.scalar(select(TranscodeVariant).where(TranscodeVariant.job_id == job_id))
         assert completed is not None
-        if prevent_growth:
+        if failure:
             assert completed.status == JobStatus.failed
-            assert "exceeded the source size" in completed.error
+            expected_error = "Unable to save progress" if failure == "progress_flush" else "exceeded the source size"
+            assert expected_error in completed.error
             assert variant is None
             assert not output_path.exists()
             assert not Path(completed.temporary_path).exists()
@@ -1871,6 +1984,11 @@ def test_successful_execution_publishes_variant_without_touching_source(monkeypa
             return
         assert completed.status == JobStatus.completed
         assert completed.progress_percent == 100
+        assert completed.result_size_bytes == len(b"transcoded-result")
+        history_job = transcoding.list_transcode_jobs(db).items[0]
+        assert history_job.source_size_snapshot == len(source_before)
+        assert history_job.speed_history and history_job.speed_history[0][1] > 0
+        assert history_job.result_size_bytes == completed.result_size_bytes
         assert variant is not None
         assert variant.analysis_status == "awaiting_analysis"
         analyzed_output = MediaFile(
@@ -1911,6 +2029,27 @@ def test_startup_recovery_cancels_job_and_removes_temporary_output(monkeypatch, 
     assert not temporary_path.exists()
 
 
+def test_transcode_process_drains_large_stderr_and_cancels_without_stdout() -> None:
+    import subprocess
+    import sys
+    from time import monotonic
+
+    from backend.app.utils.processes import drain_transcode_process
+
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import sys, time; sys.stderr.write('a' * 100000 + 'tail'); sys.stderr.flush(); time.sleep(20)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    started = monotonic()
+    with drain_transcode_process(process, lambda: monotonic() - started >= 1) as read_diagnostics:
+        assert process.wait(timeout=8) != 0
+        stderr = read_diagnostics()
+    assert len(stderr) == 32000
+    assert stderr.endswith("tail")
+
+
 def test_canceling_running_job_removes_partial_output(monkeypatch, tmp_path) -> None:
     factory = _session_factory()
     monkeypatch.setattr(transcoding, "SessionLocal", factory)
@@ -1920,7 +2059,7 @@ def test_canceling_running_job_removes_partial_output(monkeypatch, tmp_path) -> 
         def __iter__(self):
             return iter(["out_time_us=1000000\n"])
 
-        def read(self):
+        def read(self, _size=-1):
             return ""
 
     class FakeProcess:
@@ -2262,3 +2401,62 @@ def test_active_job_reservation_still_blocks_second_job(tmp_path, monkeypatch):
             reserve_resource(db, owner_installation_id="local", resource_type="gpu", device_id="videotoolbox0", capacity=1)
         db.refresh(reservation)
         assert reservation.status == "active"
+
+
+@pytest.mark.parametrize("keep_original", [False, True])
+def test_formatted_replacement_keeps_file_identity_and_optionally_archives_original(tmp_path, monkeypatch, keep_original):
+    from backend.app.schemas.app_settings import AppSettingsUpdate
+    from backend.app.services.app_settings import update_app_settings
+
+    factory = _session_factory()
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
+    with factory() as db:
+        media = _media_file(db, tmp_path)
+        source = Path(media.library_root.path) / media.relative_path
+        origin_folder = source.parent / "Old folder"
+        origin_folder.mkdir()
+        old_path = source.rename(origin_folder / source.name)
+        media.relative_path = f"{origin_folder.name}/{source.name}"
+        db.commit()
+        update_app_settings(db, AppSettingsUpdate(transcoding={
+            "replacement_trash_enabled": keep_original, "replacement_trash_directory": "Originals",
+        }), settings)
+        plan = _compatibility_plan().model_copy(update={
+            "output_mode": "replace_original", "replacement_confirmed": True,
+            "filename_template": "New {sourceName}", "filename_template_override": True,
+            "folder_format_enabled": True, "folder_template_override": True,
+            "folder_template": "{folderName} Converted",
+        })
+        job, _ = transcoding.queue_transcode_job(db, settings, media, plan)
+        assert job.output_relative_path == "Old folder Converted/New Movie.mp4"
+        result = Path(job.temporary_path)
+        result.write_bytes(b"new result")
+        output = Path(job.output_path_snapshot)
+
+        # A new file appearing after queueing must neither be overwritten nor
+        # cause the source to be retired.
+        output.write_bytes(b"unrelated file")
+        with pytest.raises(FileExistsError):
+            with transcoding.publish_transcode_replacement(db, settings, job, media, result):
+                pytest.fail("An existing target must prevent replacement")
+        assert output.read_bytes() == b"unrelated file"
+        assert old_path.read_bytes() == b"source-video"
+        output.unlink()
+
+        with pytest.raises(RuntimeError, match="database failure"):
+            with transcoding.publish_transcode_replacement(db, settings, job, media, result):
+                raise RuntimeError("database failure")
+        assert old_path.read_bytes() == b"source-video"
+        assert not output.exists()
+        result.write_bytes(b"new result")
+
+        media_id = media.id
+        with transcoding.publish_transcode_replacement(db, settings, job, media, result):
+            db.commit()
+        assert not old_path.exists()
+        assert output.read_bytes() == b"new result"
+        assert db.get(MediaFile, media_id).relative_path == job.output_relative_path
+        assert job.result_file_id == media_id
+        archived = list((settings.config_path / "transcode-trash" / "Originals").glob("original-*/Movie.mkv"))
+        assert [path.read_bytes() for path in archived] == ([b"source-video"] if keep_original else [])

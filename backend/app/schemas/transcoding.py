@@ -85,6 +85,7 @@ class TranscodePlan(BaseModel):
     filename_template_override: bool | None = None
     filename_template_explicit_source: bool = False
     filename_format_enabled: bool = True
+    filename_keep_original: bool = False
     include_subtitle_languages: bool = False
     filename_language_code_format: FilenameLanguageCodeFormat = "iso_639_1"
     folder_language_code_format: FilenameLanguageCodeFormat = "iso_639_1"
@@ -152,13 +153,27 @@ class TranscodeFormattingPresetCreate(BaseModel):
     definition: TranscodeFormattingDefinition
 
 
+class TranscodePresetRuleReference(BaseModel):
+    id: int
+    name: str
+    enabled: bool
+
+
+class TranscodePresetRuleImpact(BaseModel):
+    token: str
+    total: int
+    rules: list[TranscodePresetRuleReference]
+
+
 class TranscodeFormattingPresetUpdate(BaseModel):
+    confirm_rule_impact: str | None = Field(default=None, max_length=64)
     name: str | None = Field(default=None, min_length=1, max_length=255)
     definition: TranscodeFormattingDefinition | None = None
     is_default: bool | None = None
 
 
 class TranscodeFormattingPresetRead(TranscodeFormattingPresetCreate):
+    rule_impact: TranscodePresetRuleImpact | None = None
     id: int
     is_default: bool
 
@@ -289,6 +304,8 @@ class TranscodePresetCreate(BaseModel):
 class TranscodePresetUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    confirm_rule_impact: str | None = Field(default=None, max_length=64)
+
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
     definition: TranscodePresetDefinition | None = None
@@ -321,6 +338,7 @@ class TranscodePresetRead(BaseModel):
     builtin_key: str | None = None
     definition: TranscodePresetDefinition
     used_by_rule_count: int = 0
+    rule_impact: TranscodePresetRuleImpact | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -383,7 +401,14 @@ TranscodeConditionNode = Annotated[
 ]
 
 
-class TranscodeRuleCreate(BaseModel):
+class TranscodeRuleFormatting(BaseModel):
+    filename_keep_original: bool = False
+    folder_keep_original: bool = False
+    filename_preset_id: int | None = Field(default=None, ge=1)
+    folder_preset_id: int | None = Field(default=None, ge=1)
+
+
+class TranscodeRuleCreate(TranscodeRuleFormatting):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=255)
@@ -395,6 +420,7 @@ class TranscodeRuleCreate(BaseModel):
     output_mode: Literal["transcode_output", "same_directory", "replace_original"] = "transcode_output"
     output_subfolder: str = Field(default="", max_length=512)
     prevent_output_growth: bool = True
+    skip_previously_evaluated: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -407,7 +433,7 @@ class TranscodeRuleCreate(BaseModel):
         return payload
 
 
-class TranscodeRuleUpdate(BaseModel):
+class TranscodeRuleUpdate(TranscodeRuleFormatting):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=255)
@@ -419,6 +445,7 @@ class TranscodeRuleUpdate(BaseModel):
     output_mode: Literal["transcode_output", "same_directory", "replace_original"] | None = None
     output_subfolder: str | None = Field(default=None, max_length=512)
     prevent_output_growth: bool = False
+    skip_previously_evaluated: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -431,7 +458,7 @@ class TranscodeRuleUpdate(BaseModel):
         return payload
 
 
-class TranscodeRuleRead(BaseModel):
+class TranscodeRuleRead(TranscodeRuleFormatting):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -447,6 +474,7 @@ class TranscodeRuleRead(BaseModel):
     output_mode: str
     output_subfolder: str
     prevent_output_growth: bool = False
+    skip_previously_evaluated: bool = False
     replacement_approved: bool = False
     created_at: datetime
     updated_at: datetime
@@ -467,7 +495,7 @@ class TranscodeRuleTestAsset(BaseModel):
     library_id: int
 
 
-class TranscodeRuleTestRequest(BaseModel):
+class TranscodeRuleTestRequest(TranscodeRuleFormatting):
     model_config = ConfigDict(extra="forbid")
 
     file_id: int = Field(ge=1)
@@ -765,6 +793,7 @@ class TranscodeVariantRead(BaseModel):
 
 
 class TranscodeJobRead(BaseModel):
+    speed_history: list[tuple[int, float]] | None = None
     origin: dict[str, str] | None = None
     model_config = ConfigDict(from_attributes=True)
 
@@ -774,6 +803,8 @@ class TranscodeJobRead(BaseModel):
     source_file_id: int | None = None
     source_video_codec: str | None = None
     source_dynamic_range: str | None = None
+    source_size_snapshot: int | None = None
+    result_size_bytes: int | None = None
     result_file_id: int | None = None
     status: str
     profile: str

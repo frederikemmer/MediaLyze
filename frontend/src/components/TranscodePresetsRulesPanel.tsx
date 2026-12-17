@@ -18,6 +18,7 @@ import {
   type ResolutionCategory,
   type TranscodeConditionGroup,
   type TranscodeFederation,
+  type TranscodeFormattingPreset,
   type TranscodeFederationMember,
   type TranscodePreset,
   type TranscodePresetDefinition,
@@ -28,6 +29,7 @@ import { type TranscodingMatrixFocus } from "../lib/transcoding-matrix-state";
 import { LoaderPinwheelIcon } from "./LoaderPinwheelIcon";
 import { AnimatedConnectIcon } from "./AnimatedConnectIcon";
 import { CopyIcon } from "./CopyIcon";
+import { PresetRuleImpactNotice } from "./PresetRuleImpactNotice";
 import { PanelEmptyState } from "./PanelEmptyState";
 import { SquarePenIcon } from "./SquarePenIcon";
 import { TooltipTrigger } from "./TooltipTrigger";
@@ -53,7 +55,10 @@ type RuleDraft = {
   profile_id: number;
   output_mode: TranscodeRule["output_mode"];
   output_subfolder: string;
+  filename_preset_id: number | null;
+  folder_preset_id: number | null;
   prevent_output_growth: boolean;
+  skip_previously_evaluated: boolean;
 };
 
 type AutomationTab = "presets" | "rules" | "accelerators" | "members";
@@ -265,7 +270,10 @@ function ruleDraftFrom(rule: TranscodeRule): RuleDraft {
     profile_id: rule.profile_id,
     output_mode: rule.output_mode,
     output_subfolder: rule.output_subfolder,
+    filename_preset_id: rule.filename_preset_id ?? null,
+    folder_preset_id: rule.folder_preset_id ?? null,
     prevent_output_growth: rule.prevent_output_growth ?? false,
+    skip_previously_evaluated: rule.skip_previously_evaluated ?? false,
   };
 }
 
@@ -375,6 +383,7 @@ function replaceDefaultPresetRule(
 
 function compatiblePresetCodecs(kind: PresetRuleKind, container: TranscodePresetDefinition["container"]): string[] {
   const allowedByContainer: Partial<Record<TranscodePresetDefinition["container"], Partial<Record<PresetRuleKind, string[]>>>> = {
+    mkv: { subtitle: ["subrip", "ass", "webvtt"], external: ["subrip", "ass", "webvtt"] },
     mp4: {
       video: ["h264", "hevc", "av1", "mjpeg"],
       audio: ["aac", "ac3", "eac3", "mp3"],
@@ -671,6 +680,7 @@ export function TranscodePresetsRulesPanel({
   const standaloneBodyId = useId();
   const standalonePanelTitleId = useId();
   const [presets, setPresets] = useState<TranscodePreset[]>([]);
+  const [formattingPresets, setFormattingPresets] = useState<TranscodeFormattingPreset[]>([]);
   const [rules, setRules] = useState<TranscodeRule[]>([]);
   const [libraries, setLibraries] = useState<LibrarySummary[]>([]);
   const [tab, setTab] = useState<AutomationTab>(() => standaloneTab ?? automationTabFromSearchFocus(searchFocus) ?? "presets");
@@ -684,6 +694,10 @@ export function TranscodePresetsRulesPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [presetDraft, setPresetDraft] = useState<PresetDraft | null>(null);
+  const [confirmedImpact, setConfirmedImpact] = useState<string | null>(null);
+  const [presetImpactError, setPresetImpactError] = useState(false);
+  const presetImpact = presets.find((preset) => preset.id === presetDraft?.id)?.rule_impact;
+  const presetImpactConfirmed = !presetImpact || confirmedImpact === presetImpact.token;
   const [presetSearch, setPresetSearch] = useState("");
   const [ruleDraft, setRuleDraft] = useState<RuleDraft | null>(null);
   const [presetEditorOpen, setPresetEditorOpen] = useState(false);
@@ -737,17 +751,25 @@ export function TranscodePresetsRulesPanel({
   }, [load, loaded]);
 
   useEffect(() => {
-    if (standaloneTab !== "rules") return;
+    if (standaloneTab === "presets" || standaloneTab === "accelerators" || standaloneTab === "members") return;
     let current = true;
     setRuleOptionsReady(false);
     setRuleOptionsError(null);
-    const presetRequest = canReadPresets ? api.transcodePresets() : Promise.resolve([]);
+    const presetRequest = standaloneTab === "rules" && canReadPresets ? api.transcodePresets() : Promise.resolve([]);
     void Promise.all([
-      presetRequest.then((nextPresets) => {
-        if (current) setPresets(nextPresets);
+      (canReadPresets ? api.transcodeFormattingPresets() : Promise.resolve([])).then((nextPresets) => {
+        if (current) setFormattingPresets(nextPresets);
+      }).catch((reason: Error) => {
+        if (current) {
+          setFormattingPresets([]);
+          setRuleOptionsError(reason.message);
+        }
       }),
-      api.libraries().then((nextLibraries) => {
-        if (current) setLibraries(nextLibraries);
+      presetRequest.then((nextPresets) => {
+        if (current && standaloneTab === "rules") setPresets(nextPresets);
+      }),
+      (standaloneTab === "rules" ? api.libraries() : Promise.resolve([])).then((nextLibraries) => {
+        if (current && standaloneTab === "rules") setLibraries(nextLibraries);
       }),
     ]).then(() => {
       if (current) setRuleOptionsReady(true);
@@ -852,26 +874,42 @@ export function TranscodePresetsRulesPanel({
       void duplicatePreset(preset);
       return;
     }
+    setConfirmedImpact(null);
+    setPresetImpactError(false);
     setPresetDraft(presetDraftFrom(preset));
     setPresetEditorOpen(true);
     setExpandedPresetId(preset.id);
   };
 
   const savePreset = async () => {
-    if (!presetDraft?.name.trim()) return;
+    if (!presetDraft?.name.trim() || !presetImpactConfirmed) return;
     setBusy(true);
     try {
       const definition = { ...presetDraft.definition, filename_template_override: false };
       const saved = presetDraft.id
-        ? await api.updateTranscodePreset(presetDraft.id, { name: presetDraft.name.trim(), description: presetDraft.description, definition })
+        ? await api.updateTranscodePreset(presetDraft.id, {
+          name: presetDraft.name.trim(), description: presetDraft.description, definition,
+          ...(presetImpact ? { confirm_rule_impact: presetImpact.token } : {}),
+        })
         : await api.createTranscodePreset({ name: presetDraft.name.trim(), description: presetDraft.description, definition });
       setPresets((current) => presetDraft.id ? current.map((preset) => preset.id === saved.id ? saved : preset) : [...current, saved]);
+      setConfirmedImpact(null);
+      setPresetImpactError(false);
       setPresetDraft(presetDraftFrom(saved));
       setTab("presets");
       setExpandedPresetId(saved.id);
       setError(null);
       feedback("success", "savePresetSuccess", "Preset saved.", "presets");
-    } catch {
+    } catch (reason) {
+      if (reason instanceof Error && reason.message === "Rule impact confirmation required") {
+        setConfirmedImpact(null);
+        try {
+          setPresets(await api.transcodePresets());
+        } catch {
+          // Keep the draft available if the dependencies cannot be refreshed.
+        }
+        setPresetImpactError(true);
+      }
       feedback("error", "savePresetFailed", "Could not save the preset.", "presets");
     } finally {
       setBusy(false);
@@ -883,6 +921,7 @@ export function TranscodePresetsRulesPanel({
     try {
       const copy = await api.duplicateTranscodePreset(preset.id);
       setPresets((current) => [...current, copy]);
+      setPresetImpactError(false);
       setPresetDraft(presetDraftFrom(copy));
       setPresetEditorOpen(true);
       setTab("presets");
@@ -931,7 +970,7 @@ export function TranscodePresetsRulesPanel({
     setPresetEditorOpen(false);
     const defaultPreset = presets[0];
     const defaultLibrary = editableLibraries[0];
-    setRuleDraft({ id: null, name: "", priority: (rules.at(-1)?.priority ?? -1) + 1, library_ids: defaultLibrary ? [defaultLibrary.id] : [], conditions: null, profile_id: defaultPreset?.id ?? 0, output_mode: "transcode_output", output_subfolder: "", prevent_output_growth: true });
+    setRuleDraft({ id: null, name: "", priority: (rules.at(-1)?.priority ?? -1) + 1, library_ids: defaultLibrary ? [defaultLibrary.id] : [], conditions: null, profile_id: defaultPreset?.id ?? 0, output_mode: "transcode_output", output_subfolder: "", filename_preset_id: null, folder_preset_id: null, prevent_output_growth: true, skip_previously_evaluated: false });
     setRuleEditorOpen(true);
   };
 
@@ -943,7 +982,12 @@ export function TranscodePresetsRulesPanel({
         name: ruleDraft.name.trim(), priority: ruleDraft.priority, library_ids: ruleDraft.library_ids,
         conditions: ruleDraft.conditions, profile_id: ruleDraft.profile_id, output_mode: ruleDraft.output_mode,
         output_subfolder: ruleDraft.output_subfolder,
+        filename_preset_id: ruleDraft.filename_preset_id,
+        filename_keep_original: ruleDraft.filename_preset_id === null,
+        folder_keep_original: ruleDraft.folder_preset_id === null,
+        folder_preset_id: ruleDraft.folder_preset_id,
         prevent_output_growth: ruleDraft.prevent_output_growth,
+        skip_previously_evaluated: ruleDraft.skip_previously_evaluated,
       };
       const existing = rules.find(rule => rule.id === ruleDraft.id);
       const changed = Object.fromEntries(
@@ -981,6 +1025,27 @@ export function TranscodePresetsRulesPanel({
     setRuleDraft(ruleDraftFrom(rule));
     setRuleEditorOpen(true);
     setExpandedRuleId(rule.id);
+  };
+
+  const duplicateRule = async (rule: TranscodeRule) => {
+    setBusy(true);
+    try {
+      const copy = await api.duplicateTranscodeRule(rule.id);
+      setRules((current) => {
+        const index = current.findIndex((entry) => entry.id === rule.id);
+        return [
+          ...current.slice(0, index + 1),
+          copy,
+          ...current.slice(index + 1).map((entry) => ({ ...entry, priority: entry.priority + 1 })),
+        ];
+      });
+      editRule(copy);
+      feedback("success", "duplicateRuleSuccess", "Rule duplicated.", "rules");
+    } catch {
+      feedback("error", "duplicateRuleFailed", "Could not duplicate the rule.", "rules");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const deleteRule = async (rule: TranscodeRule) => {
@@ -1275,8 +1340,13 @@ export function TranscodePresetsRulesPanel({
           <label className="compatibility-profile-field-wide transcode-control-field"><span className="transcode-field-label">{t("transcoding.automation.presetDescription")}</span><textarea className="settings-choice-input transcode-control" rows={3} value={presetDraft.description} onChange={(event) => setPresetDraft({ ...presetDraft, description: event.target.value })} /></label>
         </div>
         <PresetDefinitionEditor definition={presetDraft.definition} onChange={(definition) => setPresetDraft({ ...presetDraft, definition })} />
+        {presetDraft.id !== null && presetImpactError && <div className="notice error" role="alert">{t("transcoding.presetRuleImpact.refresh")}</div>}
+        {presetDraft.id !== null && (
+          <PresetRuleImpactNotice impact={presetImpact} confirmed={presetImpactConfirmed}
+            onConfirm={(confirmed) => setConfirmedImpact(confirmed ? presetImpact?.token ?? null : null)} />
+        )}
         <div className="compatibility-profile-card-actions transcode-automation-editor-actions">
-          <button type="button" className="transcode-action-button" onClick={() => void savePreset()} disabled={busy || !presetDraft.name.trim()}><Save aria-hidden="true" />{t("common.save")}</button>
+          <button type="button" className="transcode-action-button" onClick={() => void savePreset()} disabled={busy || !presetDraft.name.trim() || !presetImpactConfirmed}><Save aria-hidden="true" />{t("common.save")}</button>
           <button type="button" className="secondary transcode-action-button" onClick={closePresetEditor} disabled={busy}>{t("common.cancel")}</button>
         </div>
       </div>
@@ -1297,6 +1367,11 @@ export function TranscodePresetsRulesPanel({
           <div><dt>{t("transcoding.automation.libraries")}</dt><dd>{selectedLibraries || "—"}</dd></div>
           <div><dt>{t("transcoding.outputMode")}</dt><dd>{outputLabel}</dd></div>
           <div><dt>{t("transcoding.automation.rulePriority")}</dt><dd>{rule.priority}</dd></div>
+          {(["filename", "folder"] as const).map((kind) => {
+            const preset = formattingPresets.find(entry => entry.id === rule[`${kind}_preset_id`]);
+            const label = rule[`${kind}_keep_original`] ? t(`transcoding.automation.keepOriginalName.${kind}`) : preset?.name;
+            return label && <div key={kind}><dt>{t(`transcoding.automation.${kind}Preset`)}</dt><dd>{label}</dd></div>;
+          })}
         </dl>
         {rule.output_subfolder && <p className="field-hint">{t("transcoding.automation.outputSubfolder")} · {rule.output_subfolder}</p>}
         <p className="field-hint">{t("transcoding.automation.conditions")}</p>
@@ -1351,12 +1426,36 @@ export function TranscodePresetsRulesPanel({
             </SettingsInlineLabelSelect>
             <SettingsInlineLabelSelect label={t("transcoding.outputMode")} value={ruleDraft.output_mode} onChange={event => {
               const output_mode = event.target.value as RuleDraft["output_mode"];
-              setRuleDraft({ ...ruleDraft, output_mode, output_subfolder: output_mode === "transcode_output" ? ruleDraft.output_subfolder : "" });
+              setRuleDraft({
+                ...ruleDraft,
+                output_mode,
+                output_subfolder: output_mode === "transcode_output" ? ruleDraft.output_subfolder : "",
+              });
             }}>
               <option value="transcode_output">{t("transcoding.transcodeOutput")}</option>
               <option value="same_directory">{t("transcoding.sameDirectory")}</option>
               <option value="replace_original" disabled={Boolean(identity) && !ruleDraft.library_ids.every(id => has("transcode.replace", id))}>{t("transcoding.replaceOriginal")}</option>
             </SettingsInlineLabelSelect>
+            {canReadPresets && (["filename", "folder"] as const).map((kind) => {
+              const field = `${kind}_preset_id` as const;
+              const options = formattingPresets.filter(preset => preset.kind === kind);
+              const selectedId = ruleDraft[field];
+              return (
+                <SettingsInlineLabelSelect key={kind} label={t(`transcoding.automation.${kind}Preset`)}
+                  value={selectedId ?? "keep"}
+                  onChange={event => {
+                    const value = event.target.value;
+                    setRuleDraft({ ...ruleDraft, [field]: value === "keep" ? null : Number(value) });
+                  }}>
+                  <option value="keep">{t(`transcoding.automation.keepOriginalName.${kind}`)}</option>
+                  {selectedId !== null && !options.some(preset => preset.id === selectedId) &&
+                    <option value={selectedId}>{t("transcoding.automation.formattingPresetUnavailable")}</option>}
+                  {options.map(preset => (
+                    <option key={preset.id} value={preset.id}>{preset.name}</option>
+                  ))}
+                </SettingsInlineLabelSelect>
+              );
+            })}
           </div>
           <div className="transcode-rule-output-options">
             {ruleDraft.output_mode === "transcode_output" && <RuleInput label={t("transcoding.automation.outputSubfolder")}
@@ -1366,6 +1465,11 @@ export function TranscodePresetsRulesPanel({
                 onChange={event => setRuleDraft({ ...ruleDraft, prevent_output_growth: event.target.checked })} />
               {t("transcoding.automation.preventOutputGrowth")}
             </label>
+            <label className="transcode-filename-option">
+              <input type="checkbox" checked={ruleDraft.skip_previously_evaluated}
+                onChange={event => setRuleDraft({ ...ruleDraft, skip_previously_evaluated: event.target.checked })} />
+              {t("transcoding.automation.skipPreviouslyEvaluated")}
+            </label>
           </div>
           {!ruleDraft.profile_id && <p className="field-hint">{t(canReadPresets ? "transcoding.automation.ruleNeedsPreset" : "transcoding.automation.ruleNeedsPresetAccess")}</p>}
           {ruleDraft.output_mode === "replace_original" && <p className="field-hint">{t("transcoding.replacementWarning")}</p>}
@@ -1373,6 +1477,10 @@ export function TranscodePresetsRulesPanel({
         {identity?.owner && <TranscodeRuleTest automationTrigger={savedTrigger} resolutionCategories={resolutionCategories} draft={{
           rule_id: ruleDraft.id ?? undefined, library_ids: ruleDraft.library_ids, conditions: ruleDraft.conditions,
           profile_id: ruleDraft.profile_id, output_mode: ruleDraft.output_mode, output_subfolder: ruleDraft.output_subfolder,
+          filename_preset_id: ruleDraft.filename_preset_id,
+          filename_keep_original: ruleDraft.filename_preset_id === null,
+          folder_keep_original: ruleDraft.folder_preset_id === null,
+          folder_preset_id: ruleDraft.folder_preset_id,
           prevent_output_growth: ruleDraft.prevent_output_growth,
         }} presetName={activeRulePreset?.name} />}
       </div>
@@ -1440,18 +1548,16 @@ export function TranscodePresetsRulesPanel({
         >
           <SquarePenIcon aria-hidden="true" className="nav-icon" size={18} />
         </button>
-        {rule.output_mode === "replace_original" && !rule.replacement_approved ? (
-          <button
-            type="button"
-            className="secondary icon-only-button compatibility-profile-quick-action"
-            aria-label={`${t("transcoding.automation.approveReplacement")} ${rule.name}`}
-            title={t("transcoding.automation.approveReplacement")}
-            disabled={busy}
-            onClick={() => void approveReplacement(rule)}
-          >
-            <ShieldCheck aria-hidden="true" className="nav-icon" size={18} />
-          </button>
-        ) : null}
+        <button
+          type="button"
+          className="secondary icon-only-button compatibility-profile-quick-action"
+          aria-label={`${t("transcoding.automation.duplicateRule")} ${rule.name}`}
+          title={t("transcoding.automation.duplicateRule")}
+          disabled={busy || !canOpenRuleEditor}
+          onClick={() => void duplicateRule(rule)}
+        >
+          <CopyIcon aria-hidden="true" className="nav-icon" size={18} />
+        </button>
         <button
           type="button"
           className="secondary icon-only-button compatibility-profile-quick-action"
@@ -1602,6 +1708,9 @@ export function TranscodePresetsRulesPanel({
             disabled={busy || !canOpenRuleEditor || Boolean(identity && !has("settings.app.edit"))}>
             <Plus aria-hidden="true" size={14} />{t("transcoding.automation.newRule")}
           </button>
+          {!ruleOptionsReady && standaloneTab === "rules" && !ruleOptionsError ? (
+            <span className="field-hint" role="status">{t("panel.loading")}</span>
+          ) : null}
         </div>
         {ruleOptionsError && <div className="alert" role="alert">{ruleOptionsError}</div>}
         {rules.map((rule) => {
@@ -1611,6 +1720,18 @@ export function TranscodePresetsRulesPanel({
             <article className={`compatibility-profile-list-item${expanded ? " is-expanded" : ""}`} key={rule.id}>
               <div className="compatibility-profile-list-row">
                 {renderRuleSwitch(rule)}
+                {canEditRule(rule) && rule.output_mode === "replace_original" && !rule.replacement_approved ? (
+                  <button
+                    type="button"
+                    className="secondary icon-only-button compatibility-profile-quick-action transcode-rule-approve-replacement"
+                    aria-label={`${t("transcoding.automation.approveReplacement")} ${rule.name}`}
+                    title={t("transcoding.automation.approveReplacement")}
+                    disabled={busy}
+                    onClick={() => void approveReplacement(rule)}
+                  >
+                    <ShieldCheck aria-hidden="true" className="nav-icon" size={18} />
+                  </button>
+                ) : null}
                 <button type="button" className="compatibility-profile-list-trigger" aria-expanded={expanded} onClick={() => toggleRuleRow(rule)}>
                   <span className="transcode-automation-list-copy"><strong>{editing ? ruleDraft.name || rule.name : rule.name}</strong></span>
                   <ChevronDown aria-hidden="true" />

@@ -327,6 +327,23 @@ describe("TranscodingPanel", () => {
     expect(federationRequest).not.toHaveBeenCalled();
   });
 
+  it("explains automatic MOV text conversion when copying subtitles to MKV", async () => {
+    renderTranscodingPanel({
+      ...file,
+      subtitle_streams: file.subtitle_streams.map((stream) => ({ ...stream, codec: "mov_text" })),
+    });
+    await screen.findByRole("region", { name: "Source summary" });
+    fireEvent.change(screen.getByLabelText("Target container"), { target: { value: "mkv" } });
+    fireEvent.click(screen.getByRole("tab", { name: /Subtitles/ }));
+
+    const action = screen.getByRole("combobox", { name: "Action for stream 2" });
+    expect(action).toHaveValue("copy");
+    expect(action).toHaveAttribute(
+      "title",
+      "MKV output automatically converts MOV text subtitles to SRT when Copy is selected.",
+    );
+  });
+
   it("edits structured stream fields without rendering a separate variant section", async () => {
     renderTranscodingPanel();
 
@@ -515,6 +532,23 @@ describe("TranscodingPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(api.cancelTranscodeJob).toHaveBeenCalledWith(5));
   });
+
+  it.each([[8, "SDR"], [10, "Unknown"]])(
+    "previews %s-bit untagged video as %s",
+    async (bitDepth, label) => {
+      vi.mocked(api.fileTranscode).mockResolvedValue({
+        ...payload,
+        original: { ...payload.original, dynamic_range: null },
+      });
+      renderTranscodingPanel({
+        ...file,
+        hdr_type: null,
+        video_streams: [{ ...file.video_streams[0], bit_depth: bitDepth }],
+      });
+
+      expect(await screen.findByText(`Movie [3840x2160, ${label}, HEVC] [en].mp4`)).toBeInTheDocument();
+    },
+  );
 
   it("previews the generated filename and supports metadata tokens with a custom divider", async () => {
     renderTranscodingPanel();

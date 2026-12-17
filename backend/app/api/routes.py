@@ -290,6 +290,7 @@ from backend.app.services.transcode_automation import (
     TranscodeAutomationError,
     approve_transcode_rule_replacement,
     create_transcode_preset,
+    duplicate_transcode_rule,
     create_transcode_rule,
     delete_transcode_preset,
     delete_transcode_rule,
@@ -302,6 +303,7 @@ from backend.app.services.transcode_automation import (
     list_transcode_rules,
     preview_transcode_automation,
     record_transcode_automation_preview,
+    reset_transcode_job_automation,
     search_transcode_rule_assets,
     test_transcode_rule_draft,
     reorder_transcode_rules,
@@ -359,7 +361,7 @@ def _transcode_automation_error(exc: TranscodeAutomationError) -> HTTPException:
     lowered = message.lower()
     if "not found" in lowered:
         status_code = 404
-    elif any(token in lowered for token in ("already exists", "still used", "immutable", "cannot be deleted")):
+    elif any(token in lowered for token in ("already exists", "still used", "immutable", "cannot be deleted", "confirmation required")):
         status_code = 409
     else:
         status_code = 400
@@ -796,6 +798,12 @@ def app_settings_update(
         or old_automation.automation_interval_minutes != new_automation.automation_interval_minutes
     ):
         runtime.refresh_transcode_automation_schedule()
+    if new_automation.replacement_trash_enabled and (
+        old_automation.replacement_trash_enabled != new_automation.replacement_trash_enabled
+        or old_automation.replacement_trash_max_files != new_automation.replacement_trash_max_files
+        or old_automation.replacement_trash_max_gib != new_automation.replacement_trash_max_gib
+    ):
+        runtime.request_replacement_trash_prune()
     if updated_settings.history_retention != current_settings.history_retention:
         runtime.run_history_retention()
     if (
@@ -3187,7 +3195,7 @@ def transcoding_formatting_preset_update(
     try:
         return update_formatting_preset(db, preset_id, payload)
     except FormattingPresetError as exc:
-        raise HTTPException(status_code=404 if "not found" in str(exc) else 409 if "already exists" in str(exc) else 400, detail=str(exc)) from exc
+        raise HTTPException(status_code=404 if "not found" in str(exc) else 409 if any(reason in str(exc) for reason in ("already exists", "confirmation required")) else 400, detail=str(exc)) from exc
 
 
 @router.delete("/transcoding/formatting-presets/{preset_id}", status_code=204)
@@ -3195,7 +3203,7 @@ def transcoding_formatting_preset_delete(preset_id: int, db: Session = Depends(g
     try:
         delete_formatting_preset(db, preset_id)
     except FormattingPresetError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=404 if "not found" in str(exc) else 409, detail=str(exc)) from exc
     return Response(status_code=204)
 
 
@@ -3291,6 +3299,17 @@ def transcoding_rule_create(
         raise _transcode_automation_error(exc) from exc
 
 
+@router.post("/transcoding/rules/{rule_id}/duplicate", response_model=TranscodeRuleRead, status_code=201)
+def transcoding_rule_duplicate(
+    rule_id: int,
+    db: Session = Depends(get_db_session),
+) -> TranscodeRuleRead:
+    try:
+        return duplicate_transcode_rule(db, rule_id)
+    except TranscodeAutomationError as exc:
+        raise _transcode_automation_error(exc) from exc
+
+
 @router.post("/transcoding/rules/reorder", response_model=list[TranscodeRuleRead])
 def transcoding_rules_reorder(
     payload: TranscodeRuleReorder,
@@ -3352,9 +3371,10 @@ def transcoding_rule_delete(
 @router.get("/transcoding/automation/test-assets", response_model=list[TranscodeRuleTestAsset])
 def transcoding_rule_test_assets(
     q: str = Query(min_length=1, max_length=512),
+    library_ids: list[int] | None = Query(default=None, max_length=256),
     db: Session = Depends(get_db_session),
 ) -> list[TranscodeRuleTestAsset]:
-    return search_transcode_rule_assets(db, q)
+    return search_transcode_rule_assets(db, q, library_ids)
 
 
 @router.post("/transcoding/automation/test-rule", response_model=TranscodeRuleTestRead)
@@ -3550,6 +3570,17 @@ def transcode_job_detail(
 def transcode_job_delete(job_id: int, db: Session = Depends(get_db_session)) -> Response:
     try:
         delete_transcode_job(db, job_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(status_code=204)
+
+
+@router.delete("/transcode-jobs/{job_id}/automation-history", status_code=204)
+def transcode_job_reset_automation(job_id: int, db: Session = Depends(get_db_session)) -> Response:
+    try:
+        reset_transcode_job_automation(db, job_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

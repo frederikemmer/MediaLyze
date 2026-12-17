@@ -251,6 +251,7 @@ def authorize(request, db, principal, name, params, body):
     rule_writes = {
         "transcoding_rule_create",
         "transcoding_rule_update",
+        "transcoding_rule_duplicate",
         "transcoding_rule_delete",
         "transcoding_rule_replacement_approval",
     }
@@ -286,6 +287,8 @@ def authorize(request, db, principal, name, params, body):
                 existing.output_mode == "replace_original"
                 or name == "transcoding_rule_replacement_approval",
             )
+        if write and any(body.get(field) is not None for field in ("filename_preset_id", "folder_preset_id")):
+            require("settings.presets.view")
         if write and name != "transcoding_rule_delete":
             target_ids = body.get("library_ids", existing.library_ids if existing else [])
             if not isinstance(target_ids, list) or not target_ids:
@@ -364,7 +367,7 @@ def authorize(request, db, principal, name, params, body):
             require("library.read", selected_library)
             require("transcode.view", selected_library)
         return  # SQL scopes by transcode.view before totals and pagination.
-    if name in {"transcode_job_detail", "transcode_job_delete", "transcode_job_cancel"}:
+    if name in {"transcode_job_detail", "transcode_job_delete", "transcode_job_cancel", "transcode_job_reset_automation"}:
         from backend.app.models.entities import TranscodeJob
         from backend.app.models.access import JobAuthority
 
@@ -373,7 +376,7 @@ def authorize(request, db, principal, name, params, body):
             fail(404, "Not found")
         require("library.read", job.library_id)
         require("transcode.view", job.library_id)
-        if name == "transcode_job_delete":
+        if name in {"transcode_job_delete", "transcode_job_reset_automation"}:
             require("transcode.clean", job.library_id)
         if name == "transcode_job_cancel":
             provenance = db.get(JobAuthority, f"transcode:{job.id}")

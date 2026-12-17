@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ctypes
+import logging
+from contextlib import contextmanager, nullcontext
 import os
 import re
 import shlex
@@ -20,7 +22,7 @@ from uuid import uuid4
 from sqlalchemy import delete, func, or_, select, update, text
 from sqlalchemy.orm import Session
 
-from backend.app.core.config import Settings
+from backend.app.core.config import Settings, get_settings
 from backend.app.db.session import SessionLocal
 from backend.app.models.entities import (
     AudioStream,
@@ -31,6 +33,7 @@ from backend.app.models.entities import (
     Library,
     LibraryRoot,
     MediaFile,
+    ScanStatus,
     SubtitleStream,
     TranscodeFederationMember,
     TranscodeJob,
@@ -57,11 +60,23 @@ from backend.app.schemas.transcoding import (
     TranscodeVariantRead,
 )
 from backend.app.services.app_settings import get_app_settings
+from backend.app.services.ffprobe_parser import video_pixel_format_bit_depth
 from backend.app.services.languages import format_filename_language_code, format_stream_language_code, normalize_language_tag
 from backend.app.services.resolution_categories import classify_resolution_category
 from backend.app.services.spatial_audio import format_spatial_audio_profile
-from backend.app.utils.processes import get_hidden_subprocess_kwargs, lower_background_process_priority
+from backend.app.services.transcode_trash import (
+    archive_original,
+    complete_archive,
+    discard_archive,
+    prune_replacement_trash,
+    trash_lock,
+)
+from backend.app.utils.processes import drain_transcode_process, get_hidden_subprocess_kwargs, lower_background_process_priority
 from backend.app.utils.time import utc_now
+
+
+logger = logging.getLogger(__name__)
+_replacement_publication_lock = Lock()
 
 
 HARDWARE_ENCODER_MARKERS = (
@@ -1813,6 +1828,39 @@ def _filename_frame_rate(value: float | None) -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".") + " fps"
 
 
+def _filename_dynamic_range(media_file: MediaFile, source: VideoStream | None, target: str) -> str:
+    if target != "preserve":
+        return {"sdr": "SDR", "hdr10": "HDR10", "hlg": "HLG", "dolby_vision": "Dolby Vision"}[target]
+    if source is None:
+        return "Unknown"
+    if source.hdr_type:
+        return source.hdr_type
+    if media_file.primary_video_hdr_type and source.stream_index == min(
+        stream.stream_index for stream in media_file.video_streams
+    ):
+        return media_file.primary_video_hdr_type
+
+    transfer = (source.color_transfer or "").strip().lower()
+    if transfer == "smpte2084":
+        return "HDR10"
+    if transfer == "arib-std-b67":
+        return "HLG"
+    if transfer in {
+        "bt709", "gamma22", "gamma28", "smpte170m", "smpte240m", "iec61966-2-1",
+        "iec61966-2-4", "bt1361e", "bt2020-10", "bt2020-12",
+    }:
+        return "SDR"
+    if transfer in {"", "unknown", "unspecified", "reserved"}:
+        bit_depth = source.bit_depth or video_pixel_format_bit_depth(source.pix_fmt)
+        wide_gamut = any(
+            (value or "").strip().lower().startswith("bt2020")
+            for value in (source.color_primaries, source.color_space)
+        )
+        if bit_depth == 8 and not wide_gamut:
+            return "SDR"
+    return "Unknown"
+
+
 def _direct_folder_name(media_file: MediaFile) -> str:
     relative_path = Path(str(media_file.relative_path).replace("\\", "/"))
     parent = relative_path.parent
@@ -1828,14 +1876,15 @@ def _token_values(
     resolution_categories=None,
 ) -> dict[str, str]:
     primary_video = next((item for item in plan.video_streams if item.action != TranscodeStreamAction.drop), None)
-    source_video = next(
+    selected_video = next(
         (
             item
             for item in media_file.video_streams
             if primary_video is not None and item.stream_index == primary_video.stream_index
         ),
         None,
-    ) or (media_file.video_streams[0] if media_file.video_streams else None)
+    )
+    source_video = selected_video or (media_file.video_streams[0] if media_file.video_streams else None)
     width = primary_video.width if primary_video and primary_video.width else (source_video.width if source_video else None)
     height = primary_video.height if primary_video and primary_video.height else (source_video.height if source_video else None)
     codec = (
@@ -1936,7 +1985,7 @@ def _token_values(
         "releaseYear": "" if plan.filename_release_year is None else str(plan.filename_release_year),
         "resolution": f"{width}x{height}" if width and height else "",
         "resolutionCategory": resolution_category.label if resolution_category else "",
-        "dynRange": plan.dynamic_range if plan.dynamic_range != "preserve" else (media_file.primary_video_hdr_type or ""),
+        "dynRange": _filename_dynamic_range(media_file, selected_video, plan.dynamic_range),
         "codec": (codec or "").upper(),
         "audioLanguages": metadata_separator.join(sorted(audio_languages)),
         "audioCodecs": metadata_separator.join(sorted(value for value in audio_codecs if value)),
@@ -2022,7 +2071,10 @@ def _render_metadata_template(
 
 def render_output_filename(media_file: MediaFile, plan: TranscodePlan, *, resolution_categories=None) -> str:
     suffix = f".{plan.container}"
-    source_stem = Path(media_file.filename).stem
+    source_name = Path(media_file.filename)
+    if plan.filename_keep_original:
+        return source_name.with_suffix(suffix).name
+    source_stem = source_name.stem
     if not plan.filename_format_enabled:
         return f"{_sanitize_filename(source_stem, suffix=suffix)}{suffix}"
     template = _effective_filename_template(plan)
@@ -2082,6 +2134,29 @@ def _output_codec(kind: str, decision: TranscodeStreamPlan, source_codec: str) -
     if decision.action in {TranscodeStreamAction.keep, TranscodeStreamAction.copy}:
         return source_codec
     return (decision.codec or _encoder_codec(decision.encoder) or "").lower()
+
+
+def _normalize_mkv_subtitles(media_file: MediaFile, plan: TranscodePlan) -> None:
+    if plan.container != "mkv":
+        return
+
+    source_codecs = {
+        stream.stream_index: (stream.codec or "").lower() for stream in media_file.subtitle_streams
+    }
+    for decision in plan.subtitle_streams:
+        if decision.action != TranscodeStreamAction.drop and _output_codec(
+            "subtitle", decision, source_codecs.get(decision.stream_index, "")
+        ) == "mov_text":
+            decision.action = TranscodeStreamAction.encode
+            decision.codec = "subrip"
+            decision.encoder = None
+
+    sidecar_formats = {row.id: (row.format or "").lower() for row in media_file.external_subtitles}
+    for decision in plan.external_subtitles:
+        codec = sidecar_formats.get(decision.subtitle_id) if decision.action == "copy" else decision.codec
+        if decision.action != "drop" and (codec or "").lower() == "mov_text":
+            decision.action = "encode"
+            decision.codec = _default_subtitle_encoder(plan.container)
 
 
 def _normalize_plan_languages(plan: TranscodePlan) -> tuple[TranscodePlan, list[str]]:
@@ -2708,6 +2783,7 @@ def validate_transcode_plan(
     app_settings = get_app_settings(db, settings)
     plan, language_errors = _normalize_plan_languages(plan)
     plan = _normalize_plan_stream_defaults(media_file, plan)
+    _normalize_mkv_subtitles(media_file, plan)
     output_mode = _effective_output_mode(plan, app_settings)
     if plan.output_mode is None:
         plan.output_mode = output_mode
@@ -2774,38 +2850,42 @@ def validate_transcode_plan(
     if not capabilities.ffmpeg_available:
         errors.append(capabilities.error or "FFmpeg is unavailable")
 
+    replacing = output_mode == "replace_original"
     try:
-        output_filename = render_output_filename(
-            media_file,
-            plan,
-            resolution_categories=app_settings.resolution_categories,
-        )
+        if replacing and plan.filename_template_override is not True:
+            output_filename = paths.source.with_suffix(f".{plan.container}").name
+        else:
+            output_filename = render_output_filename(
+                media_file, plan, resolution_categories=app_settings.resolution_categories,
+            )
     except ValueError as exc:
         output_filename = f"{Path(media_file.filename).stem}.transcoded.{plan.container}"
         errors.append(str(exc))
     formatted_folder_name: str | None = None
-    if plan.folder_format_enabled:
+    if plan.folder_format_enabled and (not replacing or plan.folder_template_override is True):
         try:
             formatted_folder_name = render_output_folder_name(
-                media_file,
-                plan,
-                resolution_categories=app_settings.resolution_categories,
+                media_file, plan, resolution_categories=app_settings.resolution_categories,
             )
         except ValueError as exc:
             errors.append(str(exc))
-    if output_mode == "replace_original":
+    if replacing:
         if normalized_output_subfolder:
             errors.append("Replace-original rules cannot use an output subfolder")
-        if plan.folder_format_enabled:
-            errors.append("Replace-original rules cannot use folder formatting")
-        output_filename = paths.source.name
         output_root = paths.root
-        output_path = output_path_override or paths.source
-        if plan.container != paths.source.suffix.lower().lstrip("."):
-            errors.append("Replacing the original requires the output container to match the source extension")
+        output_parent = paths.source.parent
+        if formatted_folder_name and output_parent != paths.root:
+            output_parent = output_parent.parent / formatted_folder_name
+        output_path = output_path_override or (output_parent / output_filename)
         if not plan.replacement_confirmed:
             errors.append("Replacing the original requires an explicit confirmation")
-        warnings.append("The original file will be replaced in place without a byte-for-byte backup")
+        if not os.access(paths.source.parent, os.W_OK):
+            errors.append("The original file directory is not writable")
+        warnings.append(
+            "The original will be moved to the replacement trash"
+            if app_settings.transcoding.replacement_trash_enabled
+            else "The original will be removed after publishing the replacement"
+        )
     elif output_mode == "transcode_output":
         output_root = Path(
             getattr(settings, "transcode_output_root", None)
@@ -2837,7 +2917,7 @@ def validate_transcode_plan(
     writable_parent = _nearest_existing_parent(output_path.parent)
     if not writable_parent.is_dir() or not os.access(writable_parent, os.W_OK):
         errors.append(f"The output directory is not writable: {output_path.parent}")
-    if output_path.exists() and output_mode != "replace_original":
+    if output_path.exists() and (not replacing or output_path != paths.source):
         if app_settings.transcoding.existing_output == "skip":
             errors.append("The output file already exists and was skipped by policy")
         else:
@@ -3278,8 +3358,7 @@ def queue_transcode_job(
         db.add(group)
         db.flush()
     output_path = Path(validation.output_path)
-    if validation.output_mode == "transcode_output":
-        output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = output_path.with_name(
         f".{output_path.stem}.medialyze-{uuid4().hex}{output_path.suffix}.part"
     )
@@ -3394,6 +3473,103 @@ def _publish_without_overwrite(temporary_path: Path, output_path: Path) -> None:
     temporary_path.unlink()
 
 
+@contextmanager
+def publish_transcode_replacement(
+    db: Session, settings: Settings, job: TranscodeJob, source: MediaFile | None, result: Path,
+):
+    with _replacement_publication_lock:
+        source_path = Path(job.source_path_snapshot)
+        output_path = Path(job.output_path_snapshot)
+        _verify_job_paths(db, job, source_path, output_path, result)
+        if source is not None:
+            db.refresh(source)
+        if source is None or _source_paths(source).source != source_path:
+            raise ValueError("The original library entry changed before the replacement could be published")
+        current_stat = source_path.stat()
+        if (current_stat.st_size, current_stat.st_mtime) != (job.source_size_snapshot, job.source_mtime_snapshot):
+            raise ValueError("The source file changed before the replacement could be published")
+        if output_path != source_path:
+            conflict = db.scalar(select(MediaFile.id).where(
+                MediaFile.library_root_id == source.library_root_id,
+                MediaFile.library_id == source.library_id,
+                MediaFile.relative_path == job.output_relative_path,
+                MediaFile.id != source.id,
+            ).limit(1))
+            if conflict is not None:
+                raise ValueError("The replacement path is already indexed as a different library file")
+
+        policy = get_app_settings(db, settings).transcoding
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        rollback_path = source_path.with_name(f".medialyze-replacement-{uuid4().hex}.part")
+        archive = None
+        published = False
+        original_removed = False
+        preserve_recovery = False
+        try:
+            if source_path == output_path:
+                try:
+                    os.link(source_path, rollback_path)
+                except OSError:
+                    shutil.copy2(source_path, rollback_path)
+            if policy.replacement_trash_enabled:
+                with trash_lock:
+                    archive = archive_original(settings.config_path, policy, source_path)
+            latest_stat = source_path.stat()
+            if (latest_stat.st_size, latest_stat.st_mtime, latest_stat.st_ino) != (
+                current_stat.st_size, current_stat.st_mtime, current_stat.st_ino,
+            ):
+                raise ValueError("The source file changed while preparing the replacement")
+            if source_path == output_path:
+                os.replace(result, output_path)
+                published = original_removed = True
+            else:
+                _publish_without_overwrite(result, output_path)
+                published = True
+                os.replace(source_path, rollback_path)
+                original_removed = True
+
+            source.relative_path = job.output_relative_path
+            source.filename = output_path.name
+            source.extension = output_path.suffix.lower().lstrip(".")
+            source.is_transcode_variant = False
+            source.scan_status = ScanStatus.pending
+            source.content_hash = None
+            source.content_hash_algorithm = None
+            source.filename_signature = None
+            source.filename_pattern_signature = None
+            job.result_file_id = source.id
+            yield
+        except BaseException:
+            db.rollback()
+            if original_removed:
+                try:
+                    os.replace(rollback_path, source_path)
+                except OSError:
+                    preserve_recovery = True
+                    raise
+            if published and output_path != source_path:
+                output_path.unlink()
+            if archive is not None:
+                discard_archive(archive, source_path.name)
+            raise
+        else:
+            if archive is not None:
+                try:
+                    with trash_lock:
+                        complete_archive(archive)
+                except OSError:
+                    logger.exception("The original remains stored in the pending replacement trash")
+                prune_replacement_trash(settings.config_path, policy)
+        finally:
+            # A result already committed to the database remains successful even
+            # if cleanup of the temporary recovery link has to be done manually.
+            try:
+                if not preserve_recovery:
+                    rollback_path.unlink(missing_ok=True)
+            except OSError:
+                logger.exception("Unable to remove the temporary replacement backup")
+
+
 def _remove_temporary_output(temporary_path: Path, output_path: Path) -> None:
     expected_prefix = f".{output_path.stem}.medialyze-"
     expected_suffix = f"{output_path.suffix}.part"
@@ -3426,6 +3602,27 @@ def _verify_job_paths(db: Session, job: TranscodeJob, source: Path, output: Path
         raise ValueError("Source and output paths must be different")
     if source.resolve() == temporary.resolve():
         raise ValueError("Source and temporary output paths must be different")
+
+
+def record_transcode_speed(job: TranscodeJob, *, final: bool = False) -> None:
+    try:
+        speed = float((job.speed or "").strip().removesuffix("x"))
+    except ValueError:
+        return
+    if not isfinite(speed) or speed <= 0:
+        return
+
+    now = int(utc_now().timestamp())
+    history = job.speed_history or []
+    # Increase the interval as the run grows, thinning older points at capacity
+    # so the first sample and the full time range remain available.
+    max_samples = 96
+    interval = max(10, (now - history[0][0]) // max_samples) if history else 10
+    if history and (now <= history[-1][0] or (not final and now - history[-1][0] < interval)):
+        return
+    if len(history) >= max_samples:
+        history = history[::2]
+    job.speed_history = [*history, [now, speed]]
 
 
 def _update_progress(
@@ -3469,6 +3666,7 @@ def execute_transcode_job(
     job_id: int,
     *,
     is_cancel_requested: Callable[[int], bool],
+    settings: Settings | None = None,
 ) -> int:
     db = SessionLocal()
     process: subprocess.Popen[str] | None = None
@@ -3500,7 +3698,7 @@ def execute_transcode_job(
         current_stat = source_path.stat()
         if current_stat.st_size != job.source_size_snapshot or current_stat.st_mtime != job.source_mtime_snapshot:
             raise ValueError("The source file changed before transcoding started")
-        if output_path.exists() and job.output_mode != "replace_original":
+        if output_path.exists() and (job.output_mode != "replace_original" or output_path != source_path):
             raise FileExistsError("The output file already exists and was not overwritten")
         _remove_temporary_output(temporary_path, output_path)
         duration = 0.0
@@ -3526,29 +3724,29 @@ def execute_transcode_job(
             **get_hidden_subprocess_kwargs(),
         )
         lower_background_process_priority(process)
-        job.processing_phase = "transcoding"
-        job.phase_detail = "FFmpeg is processing the source file"
-        db.commit()
-        last_commit = utc_now()
-        if process.stdout is not None:
-            for raw_line in process.stdout:
-                if is_cancel_requested(job_id):
-                    process.terminate()
-                    raise TranscodeCancelled("Transcoding was canceled")
-                line = raw_line.strip()
-                if "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                report[key] = value
-                if key == "progress":
+        with drain_transcode_process(process, lambda: is_cancel_requested(job_id)) as read_diagnostics:
+            job.processing_phase = "transcoding"
+            job.phase_detail = "FFmpeg is processing the source file"
+            db.commit()
+            last_commit: float | None = None
+            if process.stdout is not None:
+                for raw_line in process.stdout:
+                    line = raw_line.strip()
+                    if "=" not in line:
+                        continue
+                    key, value = line.split("=", 1)
+                    report[key] = value
+                    if key != "progress":
+                        continue
                     _update_progress(job, report, duration, frame_rate=frame_rate, elapsed=monotonic() - encode_started)
+                    record_transcode_speed(job, final=value == "end")
                     report.clear()
-                now = utc_now()
-                if (now - last_commit).total_seconds() >= 0.5 or key == "progress":
-                    db.commit()
-                    last_commit = now
-        stderr = process.stderr.read() if process.stderr is not None else ""
-        return_code = process.wait()
+                    now = monotonic()
+                    if last_commit is None or now - last_commit >= 2 or value == "end":
+                        db.commit()
+                        last_commit = now
+            return_code = process.wait()
+            stderr = read_diagnostics()
         if is_cancel_requested(job_id):
             raise TranscodeCancelled("Transcoding was canceled")
         if return_code != 0:
@@ -3556,47 +3754,48 @@ def execute_transcode_job(
         current_stat = source_path.stat()
         if current_stat.st_size != job.source_size_snapshot or current_stat.st_mtime != job.source_mtime_snapshot:
             raise ValueError("The source file changed while transcoding; the temporary result was discarded")
-        if not temporary_path.exists() or temporary_path.stat().st_size <= 0:
+        result_size = temporary_path.stat().st_size if temporary_path.exists() else 0
+        if result_size <= 0:
             raise RuntimeError("FFmpeg completed without producing a valid output file")
         enforce_automation_output_size(job, temporary_path)
         job.processing_phase = "validating_result"
         job.phase_detail = "Validating the temporary result"
         db.commit()
-        if job.output_mode == "replace_original":
-            job.processing_phase = "publishing"
-            job.phase_detail = "Publishing the replacement result"
-            os.replace(temporary_path, output_path)
-        else:
-            job.processing_phase = "publishing"
-            job.phase_detail = "Publishing the transcoded variant"
-            _publish_without_overwrite(temporary_path, output_path)
-        variant = TranscodeVariant(
-            group_id=job.group_id,
-            job_id=job.id,
-            original_file_id=job.source_file_id,
-            library_root_id=source.library_root_id if source else None,
-            output_relative_path=job.output_relative_path,
-            output_filename=output_path.name,
-            source_path_snapshot=job.source_path_snapshot,
-            output_path_snapshot=job.output_path_snapshot,
-            output_mode=job.output_mode,
-            analysis_status="awaiting_analysis",
-            output_file_id=source.id if job.output_mode == "replace_original" and source is not None else None,
+        job.processing_phase = "publishing"
+        job.phase_detail = "Publishing the transcoding result"
+        replacement = (
+            publish_transcode_replacement(db, settings or get_settings(), job, source, temporary_path)
+            if job.output_mode == "replace_original" else nullcontext()
         )
-        if source is not None and job.output_mode == "replace_original":
-            source.is_transcode_variant = False
-            job.result_file_id = source.id
-        db.add(variant)
-        job.status = JobStatus.completed
-        job.processing_phase = "completed"
-        job.phase_detail = None
-        job.progress_percent = 100.0
-        job.processed_seconds = duration or job.processed_seconds
-        job.eta_seconds = 0.0
-        job.finished_at = utc_now()
-        db.commit()
+        with replacement:
+            if job.output_mode != "replace_original":
+                _publish_without_overwrite(temporary_path, output_path)
+            variant = TranscodeVariant(
+                group_id=job.group_id,
+                job_id=job.id,
+                original_file_id=job.source_file_id,
+                library_root_id=source.library_root_id if source else None,
+                output_relative_path=job.output_relative_path,
+                output_filename=output_path.name,
+                source_path_snapshot=job.source_path_snapshot,
+                output_path_snapshot=job.output_path_snapshot,
+                output_mode=job.output_mode,
+                analysis_status="awaiting_analysis",
+                output_file_id=source.id if job.output_mode == "replace_original" and source is not None else None,
+            )
+            db.add(variant)
+            job.result_size_bytes = result_size
+            job.status = JobStatus.completed
+            job.processing_phase = "completed"
+            job.phase_detail = None
+            job.progress_percent = 100.0
+            job.processed_seconds = duration or job.processed_seconds
+            job.eta_seconds = 0.0
+            job.finished_at = utc_now()
+            db.commit()
         return job.library_id
     except TranscodeCancelled as exc:
+        db.rollback()
         if process is not None and process.poll() is None:
             process.terminate()
             try:
@@ -3615,6 +3814,7 @@ def execute_transcode_job(
     except Exception as exc:
         if process is not None and process.poll() is None:
             process.kill()
+        db.rollback()
         job = db.get(TranscodeJob, job_id)
         if job is not None:
             job.status = JobStatus.failed
@@ -3799,6 +3999,8 @@ def serialize_transcode_job(
     from backend.app.services.access_jobs import origin_for
     payload.origin = origin_for(job, "transcode")
     payload.status = job.status.value if hasattr(job.status, "value") else str(job.status)
+    if payload.status == "completed" and payload.result_size_bytes is None:
+        payload.result_size_bytes = job.result_transfer_total_bytes or None
     if source_file is not None:
         payload.source_video_codec = source_file.primary_video_codec
         payload.source_dynamic_range = source_file.primary_video_hdr_type
@@ -3820,6 +4022,18 @@ def _source_files_for_jobs(db: Session, jobs: list[TranscodeJob]) -> dict[int, T
 
 def _serialize_transcode_jobs(db: Session, jobs: list[TranscodeJob]) -> list[TranscodeJobRead]:
     source_files = _source_files_for_jobs(db, jobs)
+    legacy_result_ids = {
+        job.result_file_id for job in jobs
+        if job.status == JobStatus.completed and job.result_file_id is not None
+        and job.result_size_bytes is None and not job.result_transfer_total_bytes
+    }
+    legacy_result_sizes = {}
+    if legacy_result_ids:
+        legacy_result_sizes = dict(db.execute(
+            select(MediaFile.id, MediaFile.size_bytes).where(
+                MediaFile.id.in_(legacy_result_ids), MediaFile.scan_status == ScanStatus.ready,
+            )
+        ).tuples().all())
     member_ids = {job.target_member_id for job in jobs if job.target_member_id}
     member_names = {
         member.installation_id: member.display_name
@@ -3832,6 +4046,8 @@ def _serialize_transcode_jobs(db: Session, jobs: list[TranscodeJob]) -> list[Tra
     payloads: list[TranscodeJobRead] = []
     for job in jobs:
         payload = serialize_transcode_job(job, source_files.get(job.source_file_id))
+        if payload.status == "completed" and payload.result_size_bytes is None:
+            payload.result_size_bytes = legacy_result_sizes.get(job.result_file_id)
         if job.target_member_id:
             payload.target_member_name = member_names.get(job.target_member_id)
         payloads.append(payload)

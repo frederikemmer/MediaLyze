@@ -1364,7 +1364,14 @@ export type TranscodeFormattingDefinition = {
   language_code_format: "iso_639_1" | "iso_639_2" | "iso_639_2_t" | "iso_639_3" | "bcp_47";
 };
 
+export type TranscodePresetRuleImpact = {
+  token: string;
+  total: number;
+  rules: Array<{ id: number; name: string; enabled: boolean }>;
+};
+
 export type TranscodeFormattingPreset = {
+  rule_impact?: TranscodePresetRuleImpact | null;
   id: number;
   kind: "filename" | "folder";
   name: string;
@@ -1398,6 +1405,7 @@ export type TranscodePlan = {
   filename_template_override?: boolean | null;
   filename_template_explicit_source?: boolean;
   filename_format_enabled?: boolean;
+  filename_keep_original?: boolean;
   include_subtitle_languages?: boolean;
   filename_metadata_separator?: string | null;
   filename_language_code_format?: "iso_639_1" | "iso_639_2" | "iso_639_2_t" | "iso_639_3" | "bcp_47" | null;
@@ -1479,6 +1487,7 @@ export type TranscodePresetDefinition = {
 };
 
 export type TranscodePreset = {
+  rule_impact?: TranscodePresetRuleImpact | null;
   id: number;
   name: string;
   description: string;
@@ -1530,6 +1539,11 @@ export type TranscodeRule = {
   output_mode: "transcode_output" | "same_directory" | "replace_original";
   output_subfolder: string;
   prevent_output_growth?: boolean;
+  filename_preset_id?: number | null;
+  filename_keep_original?: boolean;
+  folder_keep_original?: boolean;
+  folder_preset_id?: number | null;
+  skip_previously_evaluated?: boolean;
   replacement_approved: boolean;
   created_at: string;
   updated_at: string;
@@ -1541,7 +1555,7 @@ export type TranscodeRuleTestTrace = {
   values: Array<string | number | boolean>;
   children: TranscodeRuleTestTrace[];
 };
-export type TranscodeRuleTestRequest = Pick<TranscodeRule, "library_ids" | "conditions" | "profile_id" | "output_mode" | "output_subfolder" | "prevent_output_growth"> & {
+export type TranscodeRuleTestRequest = Pick<TranscodeRule, "library_ids" | "conditions" | "profile_id" | "output_mode" | "output_subfolder" | "prevent_output_growth" | "filename_preset_id" | "folder_preset_id" | "filename_keep_original" | "folder_keep_original"> & {
   file_id: number;
   rule_id?: number;
 };
@@ -1854,6 +1868,9 @@ export type TranscodeJob = {
   source_file_id: number | null;
   source_video_codec?: string | null;
   source_dynamic_range?: string | null;
+  source_size_snapshot?: number | null;
+  result_size_bytes?: number | null;
+  speed_history?: [number, number][] | null;
   result_file_id: number | null;
   status: "queued" | "running" | "completed" | "canceled" | "failed";
   profile: string;
@@ -1990,6 +2007,13 @@ export type MediaFileHistory = {
   relative_path: string;
   total: number;
   items: MediaFileHistoryEntry[];
+  automation_outcomes?: Array<{
+    id: number;
+    rule_name: string | null;
+    rule_version: number;
+    status: "unmatched" | "queued" | "running" | "completed" | "failed" | "canceled";
+    recorded_at: string;
+  }>;
 };
 
 export type MediaSeriesSummary = {
@@ -2174,6 +2198,10 @@ export type TranscodingSettings = {
   retry_count: number;
   existing_output: "fail" | "skip";
   remove_partial_output: boolean;
+  replacement_trash_enabled?: boolean;
+  replacement_trash_directory?: string;
+  replacement_trash_max_files?: number;
+  replacement_trash_max_gib?: number;
   automation_trigger?: TranscodeAutomationTrigger;
   automation_interval_minutes?: number;
 };
@@ -2946,7 +2974,7 @@ export const api = {
   transcodeFormattingPresets: () => request<TranscodeFormattingPreset[]>("/transcoding/formatting-presets"),
   createTranscodeFormattingPreset: (payload: Pick<TranscodeFormattingPreset, "kind" | "name" | "definition">) =>
     request<TranscodeFormattingPreset>("/transcoding/formatting-presets", { method: "POST", body: JSON.stringify(payload) }),
-  updateTranscodeFormattingPreset: (id: number, payload: Partial<Pick<TranscodeFormattingPreset, "name" | "definition" | "is_default">>) =>
+  updateTranscodeFormattingPreset: (id: number, payload: Partial<Pick<TranscodeFormattingPreset, "name" | "definition" | "is_default">> & { confirm_rule_impact?: string }) =>
     request<TranscodeFormattingPreset>(`/transcoding/formatting-presets/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
   deleteTranscodeFormattingPreset: (id: number) =>
     request<void>(`/transcoding/formatting-presets/${id}`, { method: "DELETE" }),
@@ -2963,6 +2991,7 @@ export const api = {
     name: string;
     description: string;
     definition: TranscodePresetDefinition;
+    confirm_rule_impact: string;
   }>) => request<TranscodePreset>(`/transcoding/presets/${id}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
@@ -2987,6 +3016,7 @@ export const api = {
     name: string;
     description: string;
     definition: TranscodePresetDefinition;
+    confirm_rule_impact: string;
   }>) => request<TranscodePreset>(`/transcoding/profiles/${id}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
@@ -3007,6 +3037,11 @@ export const api = {
     output_mode?: TranscodeRule["output_mode"];
     output_subfolder?: string;
     prevent_output_growth?: boolean;
+    filename_preset_id?: number | null;
+    filename_keep_original?: boolean;
+    folder_keep_original?: boolean;
+    folder_preset_id?: number | null;
+    skip_previously_evaluated?: boolean;
   }) => request<TranscodeRule>("/transcoding/rules", {
     method: "POST",
     body: JSON.stringify(payload),
@@ -3021,9 +3056,17 @@ export const api = {
     output_mode: TranscodeRule["output_mode"];
     output_subfolder: string;
     prevent_output_growth?: boolean;
+    filename_preset_id?: number | null;
+    filename_keep_original?: boolean;
+    folder_keep_original?: boolean;
+    folder_preset_id?: number | null;
+    skip_previously_evaluated?: boolean;
   }>) => request<TranscodeRule>(`/transcoding/rules/${id}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
+  }),
+  duplicateTranscodeRule: (id: number) => request<TranscodeRule>(`/transcoding/rules/${id}/duplicate`, {
+    method: "POST",
   }),
   deleteTranscodeRule: (id: number) => request<void>(`/transcoding/rules/${id}`, { method: "DELETE" }),
   reorderTranscodeRules: (ruleIds: number[]) => request<TranscodeRule[]>("/transcoding/rules/reorder", {
@@ -3034,8 +3077,11 @@ export const api = {
     method: "POST",
     body: JSON.stringify({ confirm }),
   }),
-  searchTranscodeRuleAssets: (query: string, signal?: AbortSignal) =>
-    request<TranscodeRuleTestAsset[]>(`/transcoding/automation/test-assets?${new URLSearchParams({ q: query })}`, { signal }),
+  searchTranscodeRuleAssets: (query: string, libraryIds: number[], signal?: AbortSignal) => {
+    const params = new URLSearchParams({ q: query });
+    for (const id of libraryIds) params.append("library_ids", String(id));
+    return request<TranscodeRuleTestAsset[]>(`/transcoding/automation/test-assets?${params}`, { signal });
+  },
   testTranscodeRule: (payload: TranscodeRuleTestRequest, signal?: AbortSignal) =>
     request<TranscodeRuleTestResult>("/transcoding/automation/test-rule", { method: "POST", body: JSON.stringify(payload), signal }),
   previewTranscodeAutomation: (payload: TranscodeAutomationScope = {}) => request<TranscodeAutomationPreview>("/transcoding/automation/preview", {
@@ -3084,6 +3130,8 @@ export const api = {
   },
   transcodeJob: (id: string | number) => request<TranscodeJob>(`/transcode-jobs/${id}`),
   deleteTranscodeJob: (id: string | number) => request<void>(`/transcode-jobs/${id}`, { method: "DELETE" }),
+  resetTranscodeJobAutomation: (id: string | number) =>
+    request<void>(`/transcode-jobs/${id}/automation-history`, { method: "DELETE" }),
   cancelTranscodeJob: (id: string | number) =>
     request<TranscodeJob>(`/transcode-jobs/${id}/cancel`, { method: "POST" }),
   browse: (path = ".", scope?: { context: "create" | "edit"; libraryId?: number }) => request<BrowseResponse>(`/browse?path=${encodeURIComponent(path)}${scope ? `&context=${scope.context}${scope.libraryId !== undefined ? `&library_id=${scope.libraryId}` : ""}` : ""}`),

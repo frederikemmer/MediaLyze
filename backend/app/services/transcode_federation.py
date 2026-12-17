@@ -24,6 +24,7 @@ import json
 import logging
 import math
 import os
+from contextlib import nullcontext
 import secrets
 import shutil
 import socket
@@ -80,6 +81,7 @@ from backend.app.services.transcoding import (
     resolve_transcode_plan_encoders,
     transcode_capacity,
 )
+from backend.app.utils.processes import drain_transcode_process, get_hidden_subprocess_kwargs
 from backend.app.utils.time import utc_now
 
 logger = logging.getLogger(__name__)
@@ -2744,45 +2746,47 @@ def run_remote_attempt(
             encoding="utf-8",
             errors="replace",
             shell=False,
-            **__import__("backend.app.utils.processes", fromlist=["get_hidden_subprocess_kwargs"])
-            .get_hidden_subprocess_kwargs(),
+            **get_hidden_subprocess_kwargs(),
         )
-        if process.stdout is not None:
-            for raw_line in process.stdout:
-                if is_cancel_requested and is_cancel_requested(attempt_id):
-                    raise TranscodeCancelled("Remote transcoding was canceled")
-                if time.monotonic() - last_lease_refresh >= 5:
-                    db.commit()
-                    db.refresh(attempt, attribute_names=["status", "lease_expires_at"])
-                    last_lease_refresh = time.monotonic()
-                if attempt.status == "canceled":
-                    raise TranscodeCancelled("Remote transcoding was canceled")
-                if attempt.status == "expired":
-                    raise FederationError("Origin heartbeat expired while transcoding", status_code=409)
-                if attempt.lease_expires_at < utc_now():
-                    raise FederationError("Origin heartbeat expired while transcoding", status_code=409)
-                if reservation is not None and time.monotonic() - last_reservation_renewal >= 20:
-                    renew_resource_reservation(
-                        db,
-                        reservation.id,
-                        lease_token=reservation.lease_token,
-                        lease_seconds=60,
-                    )
-                    db.commit()
-                    last_reservation_renewal = time.monotonic()
-                if time.monotonic() - last_storage_check >= 20:
-                    ensure_remote_storage_available(settings, workspace, additional_bytes=1024 * 1024)
-                    last_storage_check = time.monotonic()
-                line = raw_line.strip()
-                if "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                _update_progress(attempt, key, value, duration)
-                attempt.heartbeat_at = utc_now()
-                if key == "progress" or attempt.heartbeat_at.second % 2 == 0:
-                    db.commit()
-        stderr = process.stderr.read() if process.stderr is not None else ""
-        return_code = process.wait()
+        with drain_transcode_process(
+            process, lambda: bool(is_cancel_requested and is_cancel_requested(attempt_id)),
+        ) as read_diagnostics:
+            if process.stdout is not None:
+                for raw_line in process.stdout:
+                    if time.monotonic() - last_lease_refresh >= 5:
+                        db.commit()
+                        db.refresh(attempt, attribute_names=["status", "lease_expires_at"])
+                        last_lease_refresh = time.monotonic()
+                    if attempt.status == "canceled":
+                        raise TranscodeCancelled("Remote transcoding was canceled")
+                    if attempt.status == "expired":
+                        raise FederationError("Origin heartbeat expired while transcoding", status_code=409)
+                    if attempt.lease_expires_at < utc_now():
+                        raise FederationError("Origin heartbeat expired while transcoding", status_code=409)
+                    if reservation is not None and time.monotonic() - last_reservation_renewal >= 20:
+                        renew_resource_reservation(
+                            db,
+                            reservation.id,
+                            lease_token=reservation.lease_token,
+                            lease_seconds=60,
+                        )
+                        db.commit()
+                        last_reservation_renewal = time.monotonic()
+                    if time.monotonic() - last_storage_check >= 20:
+                        ensure_remote_storage_available(settings, workspace, additional_bytes=1024 * 1024)
+                        last_storage_check = time.monotonic()
+                    line = raw_line.strip()
+                    if "=" not in line:
+                        continue
+                    key, value = line.split("=", 1)
+                    _update_progress(attempt, key, value, duration)
+                    attempt.heartbeat_at = utc_now()
+                    if key == "progress" or attempt.heartbeat_at.second % 2 == 0:
+                        db.commit()
+            return_code = process.wait()
+            stderr = read_diagnostics()
+        if is_cancel_requested and is_cancel_requested(attempt_id):
+            raise TranscodeCancelled("Remote transcoding was canceled")
         if return_code != 0:
             raise RuntimeError((stderr or f"FFmpeg exited with code {return_code}").strip()[-32000:])
         if not output_path.exists() or output_path.stat().st_size <= 0:
@@ -3063,7 +3067,9 @@ def execute_remote_transcode_job(
     """Origin-side orchestration with resumable upload/download chunks."""
 
     from backend.app.models.entities import MediaFile, TranscodeVariant
-    from backend.app.services.transcoding import _publish_without_overwrite, enforce_automation_output_size
+    from backend.app.services.transcoding import (
+        _publish_without_overwrite, enforce_automation_output_size, publish_transcode_replacement, record_transcode_speed,
+    )
 
     db = SessionLocal()
     try:
@@ -3171,6 +3177,8 @@ def execute_remote_transcode_job(
             status = remote_attempt_status_from_origin(db, settings, job)
             _copy_remote_progress_to_job(job, status)
             remote_state = str(status.get("status") or "")
+            if remote_state in {"running", "result_ready"}:
+                record_transcode_speed(job, final=remote_state == "result_ready")
             if remote_state == "result_ready":
                 db.commit()
                 break
@@ -3269,39 +3277,41 @@ def execute_remote_transcode_job(
         enforce_automation_output_size(job, Path(result_transfer.local_path))
         job.phase_detail = "Validating the complete result checksum and source snapshot"
         db.commit()
-        if job.output_mode == "replace_original":
-            job.processing_phase = "publishing"
-            os.replace(Path(result_transfer.local_path), output_path)
-        else:
-            job.processing_phase = "publishing"
-            _publish_without_overwrite(Path(result_transfer.local_path), output_path)
-        if source is not None:
-            variant = TranscodeVariant(
-                group_id=job.group_id,
-                job_id=job.id,
-                original_file_id=job.source_file_id,
-                library_root_id=source.library_root_id,
-                output_relative_path=job.output_relative_path,
-                output_filename=output_path.name,
-                source_path_snapshot=job.source_path_snapshot,
-                output_path_snapshot=job.output_path_snapshot,
-                output_mode=job.output_mode,
-                analysis_status="awaiting_analysis",
-                output_file_id=source.id if job.output_mode == "replace_original" else None,
-            )
-            if job.output_mode == "replace_original":
-                source.is_transcode_variant = False
-                job.result_file_id = source.id
-            db.add(variant)
-        job.status = JobStatus.completed
-        job.processing_phase = "completed"
-        job.phase_detail = None
-        job.progress_percent = 100.0
-        job.result_transfer_bytes = result_total
-        job.result_transfer_total_bytes = result_total
-        job.transfer_eta_seconds = 0.0
-        job.finished_at = utc_now()
-        db.commit()
+        job.processing_phase = "publishing"
+        result = Path(result_transfer.local_path)
+        result_size = result.stat().st_size
+        replacement = (
+            publish_transcode_replacement(db, settings, job, source, result)
+            if job.output_mode == "replace_original" else nullcontext()
+        )
+        with replacement:
+            if job.output_mode != "replace_original":
+                _publish_without_overwrite(result, output_path)
+            if source is not None:
+                variant = TranscodeVariant(
+                    group_id=job.group_id,
+                    job_id=job.id,
+                    original_file_id=job.source_file_id,
+                    library_root_id=source.library_root_id,
+                    output_relative_path=job.output_relative_path,
+                    output_filename=output_path.name,
+                    source_path_snapshot=job.source_path_snapshot,
+                    output_path_snapshot=job.output_path_snapshot,
+                    output_mode=job.output_mode,
+                    analysis_status="awaiting_analysis",
+                    output_file_id=source.id if job.output_mode == "replace_original" else None,
+                )
+                db.add(variant)
+            job.result_size_bytes = result_size
+            job.status = JobStatus.completed
+            job.processing_phase = "completed"
+            job.phase_detail = None
+            job.progress_percent = 100.0
+            job.result_transfer_bytes = result_total
+            job.result_transfer_total_bytes = result_total
+            job.transfer_eta_seconds = 0.0
+            job.finished_at = utc_now()
+            db.commit()
         return job.library_id
     except FederationError as exc:
         job = db.get(TranscodeJob, job_id)

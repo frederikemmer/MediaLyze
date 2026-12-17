@@ -315,6 +315,44 @@ function cleanFolderNameStem(stem: string, plan: TranscodePlan): string {
   return stem.replace(new RegExp(pattern, "g"), "").replace(/\s+/g, " ").trim().replace(/^[ ._-]+|[ ._-]+$/g, "");
 }
 
+// Keep the live preview aligned with the backend's naming token.
+function filenameDynamicRange(
+  target: TranscodePlan["dynamic_range"],
+  source: MediaFileDetail["video_streams"][number] | undefined,
+  primaryHdr: string | null | undefined,
+): string {
+  if (target !== "preserve") {
+    return { sdr: "SDR", hdr10: "HDR10", hlg: "HLG", dolby_vision: "Dolby Vision" }[target];
+  }
+  if (!source) return "Unknown";
+  const hdr = source.hdr_type || primaryHdr;
+  if (hdr) return hdr;
+
+  const transfer = source.color_transfer?.trim().toLowerCase() ?? "";
+  if (transfer === "smpte2084") return "HDR10";
+  if (transfer === "arib-std-b67") return "HLG";
+  if (["bt709", "gamma22", "gamma28", "smpte170m", "smpte240m", "iec61966-2-1",
+    "iec61966-2-4", "bt1361e", "bt2020-10", "bt2020-12"].includes(transfer)) return "SDR";
+  if (["", "unknown", "unspecified", "reserved"].includes(transfer)) {
+    const eightBitFormats = [
+      "yuv420p", "yuv422p", "yuv444p", "yuv410p", "yuv411p", "yuv440p",
+      "yuvj420p", "yuvj422p", "yuvj444p", "yuvj440p", "yuvj411p",
+      "yuva420p", "yuva422p", "yuva444p", "nv12", "nv21", "nv16", "nv24", "nv42",
+      "yuyv422", "uyvy422", "yvyu422", "uyyvyy411",
+      "rgb24", "bgr24", "argb", "rgba", "abgr", "bgra", "0rgb", "rgb0", "0bgr", "bgr0",
+      "gbrp", "gbrap", "gray", "gray8", "ya8",
+    ];
+    const eightBit = source.bit_depth
+      ? source.bit_depth === 8
+      : eightBitFormats.includes(source.pix_fmt?.trim().toLowerCase() ?? "");
+    const wideGamut = [source.color_primaries, source.color_space].some(
+      (value) => value?.trim().toLowerCase().startsWith("bt2020"),
+    );
+    if (eightBit && !wideGamut) return "SDR";
+  }
+  return "Unknown";
+}
+
 function filenamePreviewValues(
   file: MediaFileDetail,
   data: FileTranscode,
@@ -324,7 +362,11 @@ function filenamePreviewValues(
   kind: FormattingKind = "filename",
 ): Record<string, string> {
   const primaryPlan = plan.video_streams.find((stream) => stream.action !== "drop");
-  const sourceVideo = file.video_streams.find((stream) => stream.stream_index === primaryPlan?.stream_index) ?? file.video_streams[0];
+  const selectedVideo = file.video_streams.find((stream) => stream.stream_index === primaryPlan?.stream_index);
+  const sourceVideo = selectedVideo ?? file.video_streams[0];
+  const primaryHdr = file.video_streams.some((stream) => selectedVideo && stream.stream_index < selectedVideo.stream_index)
+    ? null
+    : data.original.dynamic_range ?? file.hdr_type;
   const width = primaryPlan?.width ?? sourceVideo?.width ?? data.original.width;
   const height = primaryPlan?.height ?? sourceVideo?.height ?? data.original.height;
   const codec = primaryPlan?.action === "encode"
@@ -413,9 +455,7 @@ function filenamePreviewValues(
       : connectorReleaseYear(connectorSources),
     resolution: width && height ? `${width}x${height}` : "",
     resolutionCategory: resolutionCategory?.label ?? "",
-    dynRange: plan.dynamic_range === "preserve"
-      ? data.original.dynamic_range ?? file.hdr_type ?? ""
-      : plan.dynamic_range,
+    dynRange: filenameDynamicRange(plan.dynamic_range, selectedVideo, primaryHdr),
     codec: (codec ?? "").toUpperCase(),
     audioLanguages: audioLanguages.join(metadataSeparator),
     audioCodecs,
@@ -699,7 +739,7 @@ function targetCodecOptions(
       ? [...TARGET_AUDIO_CODECS]
       : [...TARGET_SUBTITLE_CODECS];
   const allowedByContainer: Record<TranscodePlan["container"], Partial<Record<StreamKind, string[]>>> = {
-    mkv: {},
+    mkv: { subtitle_streams: ["subrip", "ass", "webvtt"] },
     mp4: {
       video_streams: ["h264", "hevc", "av1", "mjpeg"],
       audio_streams: ["aac", "ac3", "eac3", "mp3"],
@@ -736,7 +776,7 @@ function pickEncoder(
     if (!encoder.available) return false;
     if (kind === "video_streams") return ["h264", "hevc", "av1", "vp8", "vp9", "mjpeg", "mpeg2video"].includes(encoder.codec);
     if (kind === "audio_streams") return ["aac", "opus", "vorbis", "ac3", "eac3", "flac", "mp3"].includes(encoder.codec);
-    const allowed = container === "mp4" ? ["mov_text"] : container === "webm" ? ["webvtt"] : ["subrip", "ass", "webvtt", "mov_text"];
+    const allowed = targetCodecOptions(kind, container);
     return allowed.includes(encoder.codec);
   });
   const matching = candidates.find((encoder) => encoder.codec === (sourceCodec ?? "").toLowerCase());
@@ -788,6 +828,7 @@ function StreamActionField({
   controlClass,
   t,
   expanded,
+  convertsMovText,
   onChange,
 }: {
   streamIndex: number;
@@ -795,6 +836,7 @@ function StreamActionField({
   controlClass: string;
   t: (key: string, options?: Record<string, unknown>) => string;
   expanded: boolean;
+  convertsMovText: boolean;
   onChange: (value: TranscodeStreamAction) => void;
 }) {
   const action = STREAM_ACTIONS.includes(value as TranscodeStreamAction)
@@ -807,7 +849,7 @@ function StreamActionField({
       <select
         className={`${controlClass} transcode-action-select`}
         aria-label={t("transcoding.streamAction", { index: streamIndex })}
-        title={t("transcoding.actionHelp")}
+        title={convertsMovText ? t("transcoding.mkvMovTextHelp") : t("transcoding.actionHelp")}
         value={action}
         onChange={(event) => onChange(event.target.value as TranscodeStreamAction)}
       >
@@ -1454,12 +1496,7 @@ export function TranscodingPanel({
     [capabilities],
   );
   const availableSubtitleEncoders = useMemo(() => {
-    const allowedByContainer: Record<TranscodePlan["container"], string[]> = {
-      mp4: ["mov_text"],
-      webm: ["webvtt"],
-      mkv: ["subrip", "ass", "webvtt", "mov_text"],
-    };
-    const allowed = allowedByContainer[plan?.container ?? "mkv"];
+    const allowed = targetCodecOptions("subtitle_streams", plan?.container ?? "mkv");
     return capabilities?.encoders.filter((encoder) => encoder.available && allowed.includes(encoder.codec)) ?? [];
   }, [capabilities, plan?.container]);
   const languageTags = useMemo(
@@ -2089,6 +2126,8 @@ export function TranscodingPanel({
               const language = stream.language ?? (source && "language" in source ? source.language : null);
               const languageLabel = formatLanguageLabel(language ?? "und", i18n.language);
               const streamAction = stream.action === "keep" ? "copy" : stream.action;
+              const convertsMovText = kind === "subtitle_streams" && plan.container === "mkv"
+                && source?.codec?.toLowerCase() === "mov_text" && streamAction === "copy";
               const codecKind = streamKindLabel(kind);
               const streamFormatLabel = formatCodecLabel(source?.codec, codecKind);
               const languageFirst = kind !== "video_streams";
@@ -2211,6 +2250,7 @@ export function TranscodingPanel({
                         controlClass={transcodeControlClass}
                         t={t}
                         expanded={isExpanded}
+                        convertsMovText={convertsMovText}
                         onChange={setAction}
                       />
                     </div>
@@ -2240,7 +2280,7 @@ export function TranscodingPanel({
                         />
                       ) : streamAction === "copy" ? (
                         <div className="transcode-stream-copy-details">
-                          <p className="field-hint transcode-stream-copy-note">{t("transcoding.copyNote")}</p>
+                          <p className="field-hint transcode-stream-copy-note">{t(convertsMovText ? "transcoding.mkvMovTextHelp" : "transcoding.copyNote")}</p>
                           <StreamLanguageField
                             kind={kind}
                             stream={stream}

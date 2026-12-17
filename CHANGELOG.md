@@ -4,8 +4,35 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
-- Keep the selected video speed preset when resolving encoders automatically, offer encoder-specific choices in saved presets, and warn when falling back to the encoder default for incompatible values ([#206](https://github.com/frederikemmer/MediaLyze/issues/206)).
-- Update React Router and the desktop packaging toolchain to address Dependabot alerts for React Router, glob, cross-spawn, minimatch, and tar.
+## v0.22.0
+
+This update expands transcoding automation with flexible naming, bulk job actions, and an optional trash folder for replaced originals. It also improves transcoding history, preserves file history across more moves, and makes job cancellation more reliable.
+
+MediaLyze now has a Discord server. [Join the MediaLyze Discord](https://discord.gg/xWqbtJFeAk) for setup help, feedback, and release announcements.
+
+### ✨ New
+
+- **Bulk transcoding actions** let you cancel, retry, delete, or reset automation evaluations for selected jobs. Resetting an evaluation lets the rule check the file again.
+- **Automation rules** can be duplicated as inactive copies and can use saved formatting presets or preserve the original filename and folder independently. Preset editors show which rules use the preset and ask for confirmation before saving.
+
+### ✨ Enhancements
+
+- Transcoding history shows source and result sizes. Expand active or completed jobs to see their recorded speed history.
+- The scanner preserves file history for checksum-confirmed moves between roots of the same library.
+
+### 🐛 Bug fixes
+
+- Keep cancellation responsive when FFmpeg stops reporting progress. If a progress write fails, mark the job as failed so it can be retried.
+- MKV transcodes automatically convert MOV text subtitles to SRT. The `{dynRange}` naming token now labels SDR sources and uses `Unknown` when the selected stream is inconclusive.
+- Keep compatible speed presets when the encoder is selected automatically and warn when falling back to the encoder default. ([#206](https://github.com/frederikemmer/MediaLyze/issues/206) in [#207](https://github.com/frederikemmer/MediaLyze/pull/207) by [@abu-tahir-0](https://github.com/abu-tahir-0))
+
+### 🔒 Security
+
+- Update React Router and desktop packaging dependencies to address security advisories.
+
+### New Contributors
+
+[@abu-tahir-0](https://github.com/abu-tahir-0) made their first contribution in [#207](https://github.com/frederikemmer/MediaLyze/pull/207)
 
 ## v0.21.0
 

@@ -1396,6 +1396,7 @@ class TranscodeJob(TimestampMixin, Base):
     warnings: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     source_path_snapshot: Mapped[str] = mapped_column(String(4096), nullable=False)
     source_size_snapshot: Mapped[int] = mapped_column(Integer, nullable=False)
+    result_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source_mtime_snapshot: Mapped[float] = mapped_column(Float, nullable=False)
     output_path_snapshot: Mapped[str] = mapped_column(String(4096), nullable=False)
     output_relative_path: Mapped[str] = mapped_column(String(2048), nullable=False)
@@ -1414,6 +1415,7 @@ class TranscodeJob(TimestampMixin, Base):
     progress_percent: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     processed_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     speed: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    speed_history: Mapped[list | None] = mapped_column(JSON, nullable=True)
     eta_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     error: Mapped[str | None] = mapped_column(String(32000), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
@@ -1531,6 +1533,11 @@ class TranscodeRule(TimestampMixin, Base):
     output_mode: Mapped[str] = mapped_column(String(32), default="transcode_output", nullable=False)
     output_subfolder: Mapped[str] = mapped_column(String(512), default="", nullable=False)
     prevent_output_growth: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    filename_keep_original: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    folder_keep_original: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    filename_preset_id: Mapped[int | None] = mapped_column(ForeignKey("transcode_formatting_presets.id", ondelete="RESTRICT"))
+    folder_preset_id: Mapped[int | None] = mapped_column(ForeignKey("transcode_formatting_presets.id", ondelete="RESTRICT"))
+    skip_previously_evaluated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
     replacement_approved_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
@@ -1580,7 +1587,9 @@ class TranscodeAutomationRecord(TimestampMixin, Base):
             name="uq_transcode_automation_record_source_rule_version",
         ),
         Index("ix_transcode_automation_records_identity", "identity_key"),
+        Index("ix_transcode_automation_records_source", "source_file_id", "updated_at"),
         Index("ix_transcode_automation_records_status", "status"),
+        Index("ix_transcode_automation_records_job", "transcode_job_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -1596,9 +1605,11 @@ class TranscodeAutomationRecord(TimestampMixin, Base):
     source_path_snapshot: Mapped[str] = mapped_column(String(4096), nullable=False)
     source_size_snapshot: Mapped[int] = mapped_column(Integer, nullable=False)
     source_mtime_snapshot: Mapped[float] = mapped_column(Float, nullable=False)
+    source_sha256_snapshot: Mapped[str | None] = mapped_column(String(64), nullable=True)
     rule_id: Mapped[int | None] = mapped_column(
         ForeignKey("transcode_rules.id", ondelete="SET NULL"), nullable=True
     )
+    rule_name_snapshot: Mapped[str | None] = mapped_column(String(255), nullable=True)
     rule_version: Mapped[int] = mapped_column(Integer, nullable=False)
     profile_id: Mapped[int | None] = mapped_column(
         ForeignKey("transcode_profiles.id", ondelete="SET NULL"), nullable=True
@@ -1749,6 +1760,7 @@ class TranscodeResourceReservation(Base):
     __tablename__ = "transcode_resource_reservations"
     __table_args__ = (
         Index("ix_transcode_resource_reservations_active", "status", "expires_at"),
+        Index("ix_transcode_resource_reservations_job", "job_id"),
         Index("ix_transcode_resource_reservations_device", "resource_type", "device_id"),
     )
 

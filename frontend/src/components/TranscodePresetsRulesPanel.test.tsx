@@ -142,6 +142,7 @@ describe("TranscodePresetsRulesPanel", () => {
     releaseVisibility.automationRules = true;
     vi.spyOn(api, "transcodePresets").mockResolvedValue([builtin, custom]);
     vi.spyOn(api, "transcodeRules").mockResolvedValue([]);
+    vi.spyOn(api, "transcodeFormattingPresets").mockResolvedValue([]);
     vi.spyOn(api, "libraries").mockResolvedValue([]);
     vi.spyOn(api, "duplicateTranscodePreset").mockResolvedValue(copy);
     vi.spyOn(api, "deleteTranscodePreset").mockResolvedValue(undefined);
@@ -237,6 +238,31 @@ describe("TranscodePresetsRulesPanel", () => {
     await waitFor(() => expect(newRule).toBeEnabled());
   });
 
+  it("opens a disabled duplicate directly below the original", async () => {
+    const source = {
+      id: 19, name: "Encode selected files", enabled: true, priority: 0, library_ids: [6],
+      conditions: null, profile_id: builtin.id, profile_name: builtin.name, profile_version: builtin.version,
+      output_mode: "transcode_output" as const, output_subfolder: "", replacement_approved: false, version: 1,
+      created_at: "", updated_at: "",
+    };
+    const copy = { ...source, id: 21, name: "Encode selected files copy", enabled: false };
+    vi.mocked(api.libraries).mockResolvedValue([{ id: 6, name: "Movies" } as LibrarySummary]);
+    vi.mocked(api.transcodeRules).mockResolvedValue([source, { ...source, id: 20, name: "Next rule" }]);
+    const duplicate = vi.spyOn(api, "duplicateTranscodeRule").mockResolvedValue(copy);
+    render(<TranscodePresetsRulesPanel capabilityMatrix={() => null} acceleratorsTooltip={null} standaloneTab="rules" />);
+
+    const button = await screen.findByRole("button", { name: "Duplicate rule Encode selected files" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(await screen.findByDisplayValue(copy.name)).toBeVisible();
+    expect(duplicate).toHaveBeenCalledWith(source.id);
+    const switches = screen.getAllByRole("switch");
+    expect(switches).toHaveLength(3);
+    expect(switches[0]).toBeChecked();
+    expect(switches[1]).not.toBeChecked();
+    expect(switches[2]).toBeChecked();
+  });
+
   it("places New rule inside the panel and opens a draft without a preset or library", async () => {
     vi.mocked(api.transcodePresets).mockResolvedValue([]);
     const onToggle = vi.fn();
@@ -259,6 +285,14 @@ describe("TranscodePresetsRulesPanel", () => {
 
   it("saves a custom resolution category in a nested XOR rule and activates the saved row with the standard switch", async () => {
     vi.mocked(api.libraries).mockResolvedValue([{ id: 6, name: "Movies" } as LibrarySummary]);
+    const definition = {
+      template: "{sourceName}", enabled: true, metadata_separator: ", ", cleanup_preset: "none" as const, cleanup_regex: null,
+      include_subtitle_languages: false, language_code_format: "iso_639_1" as const,
+    };
+    vi.mocked(api.transcodeFormattingPresets).mockResolvedValue([
+      { id: 1, name: "Archive filename", kind: "filename", definition, is_default: false },
+      { id: 2, name: "Archive folder", kind: "folder", definition, is_default: false },
+    ]);
     const saved: TranscodeRule = {
       id: 19, name: "Encode selected files", enabled: false, priority: 0, library_ids: [6],
       conditions: { type: "group", operator: "and", children: [{ type: "group", operator: "xor", children: [
@@ -266,7 +300,7 @@ describe("TranscodePresetsRulesPanel", () => {
       ] }] },
       profile_id: builtin.id, profile_name: builtin.name, profile_version: builtin.version,
       output_mode: "transcode_output", output_subfolder: "", replacement_approved: false, version: 1,
-      created_at: "", updated_at: "",
+      filename_preset_id: null, filename_keep_original: true, folder_preset_id: 2, created_at: "", updated_at: "",
     };
     const create = vi.spyOn(api, "createTranscodeRule").mockResolvedValue(saved);
     const update = vi.spyOn(api, "updateTranscodeRule").mockResolvedValue({ ...saved, enabled: true });
@@ -294,8 +328,18 @@ describe("TranscodePresetsRulesPanel", () => {
     expect(within(resolution).getByRole("option", { name: "Archive HD" })).toHaveValue("archive_hd");
     fireEvent.change(resolution, { target: { value: "archive_hd" } });
     expect(screen.getByRole("checkbox", { name: "Output must not exceed source size" })).toBeChecked();
+    const filenamePreset = screen.getByRole("combobox", { name: "Filename preset" });
+    const folderPreset = screen.getByRole("combobox", { name: "Folder preset" });
+    expect(filenamePreset).toHaveValue("keep");
+    expect(folderPreset).toHaveValue("keep");
+    expect(screen.queryByRole("option", { name: "Standard formatting" })).not.toBeInTheDocument();
+    expect(within(filenamePreset).getByRole("option", { name: "Keep original filename" })).toHaveValue("keep");
+    expect(within(folderPreset).getByRole("option", { name: "Keep original folder name" })).toHaveValue("keep");
+    fireEvent.change(filenamePreset, { target: { value: "1" } });
+    fireEvent.change(filenamePreset, { target: { value: "keep" } });
+    fireEvent.change(folderPreset, { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ conditions: saved.conditions, prevent_output_growth: true })));
+    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ conditions: saved.conditions, prevent_output_growth: true, filename_preset_id: null, filename_keep_original: true, folder_preset_id: 2, folder_keep_original: false })));
     const toggle = await screen.findByRole("switch", { name: "Enable " + saved.name });
     expect(toggle).not.toBeChecked();
     const ruleRow = screen.getByRole("button", { name: saved.name });
@@ -336,7 +380,11 @@ describe("TranscodePresetsRulesPanel", () => {
   });
 
   it("keeps stream language rules separate and leaves formatting to its own presets", async () => {
-    vi.spyOn(api, "updateTranscodePreset").mockResolvedValue(custom);
+    const inUse = { ...custom, rule_impact: {
+      token: "confirmed-token", total: 1, rules: [{ id: 6, name: "Archive library", enabled: true }],
+    } };
+    vi.mocked(api.transcodePresets).mockResolvedValue([builtin, inUse]);
+    vi.spyOn(api, "updateTranscodePreset").mockResolvedValue(inUse);
     render(<TranscodePresetsRulesPanel capabilityMatrix={() => null} acceleratorsTooltip={null} standaloneTab="presets" />);
     fireEvent.click(await screen.findByRole("button", { name: "Edit My preset" }));
 
@@ -374,10 +422,17 @@ describe("TranscodePresetsRulesPanel", () => {
     expect(languageFormat).toHaveValue("container_default");
     expect(within(screen.getByRole("group", { name: "Metadata settings" })).getByRole("combobox")).toBe(languageFormat);
     fireEvent.change(languageFormat, { target: { value: "iso_639_2_region" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(screen.getByText("Archive library · Enabled")).toBeVisible();
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /I confirm/ }));
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
 
     await waitFor(() => expect(api.updateTranscodePreset).toHaveBeenCalled());
-    const definition = vi.mocked(api.updateTranscodePreset).mock.calls[0][1].definition!;
+    const payload = vi.mocked(api.updateTranscodePreset).mock.calls[0][1];
+    expect(payload.confirm_rule_impact).toBe("confirmed-token");
+    const definition = payload.definition!;
     expect(definition.audio_rules[0].match_languages).toEqual(["en", "de", "fr-CA"]);
     expect(definition.video_rules).toEqual([]);
     expect(definition.video_language_code_format).toBe("iso_639_2_region");

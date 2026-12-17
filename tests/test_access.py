@@ -780,7 +780,7 @@ def test_transcode_rule_list_filters_entire_hidden_scopes_before_response(env):
         app,
         {
             **EMPTY_POLICY,
-            "global": ["settings.app.view"],
+            "global": ["settings.app.view", "settings.presets.view", "settings.presets.edit"],
             "libraries": {str(a): ["library.read", "transcode.view"]},
         },
     )
@@ -788,6 +788,19 @@ def test_transcode_rule_list_filters_entire_hidden_scopes_before_response(env):
     assert response.status_code == 200, response.text
     assert [r["name"] for r in response.json()] == ["visible rule"]
     assert client.get("/api/transcoding/rules/2").status_code == 404
+    assert post(client, "/api/transcoding/rules/1/duplicate", {}).status_code == 403
+    copied = post(owner, "/api/transcoding/rules/1/duplicate", {})
+    assert copied.status_code == 201, copied.text
+    assert copied.json()["enabled"] is False
+    assert [r["name"] for r in owner.get("/api/transcoding/rules").json()] == [
+        "visible rule", "visible rule copy", "hidden rule",
+    ]
+    presets = client.get("/api/transcoding/presets")
+    assert presets.status_code == 200, presets.text
+    preset = next(item for item in presets.json() if item["name"] == "test")
+    impact = preset["rule_impact"]
+    assert impact["total"] == 3
+    assert [rule["name"] for rule in impact["rules"]] == ["visible rule", "visible rule copy"]
 
 
 def test_unsupported_product_mappings_stay_restricted_even_when_all_current_rights_are_assigned(
@@ -1300,6 +1313,10 @@ def test_guest_cancellation_requires_other_right_across_sessions_and_job_origins
         assert post(guest, "/api/auth/guest").status_code == 200
         assert guest.get(f"/api/transcode-jobs/{ids[0]}").status_code == 200
         assert post(guest, f"/api/transcode-jobs/{ids[0]}/cancel").status_code == 404
+    for job_id in ids:
+        route = f"/api/transcode-jobs/{job_id}/automation-history"
+        assert post(guest, route, method="delete").status_code == 404
+        assert post(owner, route, method="delete").status_code == 409
     assert calls == []
     with factory() as db:
         assert db.get(TranscodeJob, ids[0]).status == JobStatus.queued
@@ -1886,6 +1903,7 @@ def test_reconstruction_checks_only_selected_scan_conflicts_and_hides_other_job_
 def test_rule_file_search_uses_only_titles_and_filenames_and_requires_owner(env):
     app, factory, _ = env
     library_id = library(factory, "automation-search")
+    other_library = library(factory, "other-search")
     owner = setup(app)
     with factory() as db:
         for index in range(7):
@@ -1894,6 +1912,10 @@ def test_rule_file_search_uses_only_titles_and_filenames_and_requires_owner(env)
                 relative_path=f"hidden-directory/Clip-{index}.mkv", extension="mkv",
                 size_bytes=10, mtime=1, episode_title="Find this title" if index == 1 else None,
             ))
+        db.add(MediaFile(
+            library_id=other_library, filename="Clip.mkv", relative_path="Clip.mkv",
+            extension="mkv", size_bytes=10, mtime=1,
+        ))
         db.commit()
 
     path = "/api/transcoding/automation/test-assets"
@@ -1901,6 +1923,11 @@ def test_rule_file_search_uses_only_titles_and_filenames_and_requires_owner(env)
     assert response.status_code == 200, response.text
     assert [(item["filename"], item["title"]) for item in response.json()] == [("Clip-1.mkv", "Find this title")]
     assert len(owner.get(path, params={"q": "clip"}).json()) == 5
+    scoped = owner.get(path, params={"q": "clip", "library_ids": library_id})
+    assert scoped.status_code == 200
+    assert len(scoped.json()) == 5
+    assert {item["library_id"] for item in scoped.json()} == {library_id}
+    assert owner.get(path, params={"q": "find this title", "library_ids": other_library}).json() == []
     assert owner.get(path, params={"q": "hidden-directory"}).json() == []
     assert owner.get(path, params={"q": "%"}).json() == []
     payload = {

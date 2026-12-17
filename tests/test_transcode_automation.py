@@ -9,7 +9,10 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.db.base import Base
 from backend.app.models.entities import (
+    JobStatus,
+    MediaFile,
     TranscodeAutomationRecord,
+    TranscodeJob,
     TranscodePreset,
     TranscodeRule,
 )
@@ -28,6 +31,7 @@ from backend.app.schemas.transcoding import (
 from backend.app.services import transcode_automation as automation
 from backend.app.services import transcoding
 from backend.app.services.app_settings import get_app_settings
+from backend.app.services.media_service import get_media_file_history
 from backend.app.utils.time import utc_now
 from tests.test_transcoding import _capabilities, _media_file, _settings
 
@@ -195,10 +199,13 @@ def test_profile_and_rule_versions_revoke_replace_approval(tmp_path: Path) -> No
         assert profile_model is not None
         next_definition = _profile_definition()
         next_definition.video_rules[0].crf = 24
+        impact = automation.serialize_transcode_preset(db, profile_model).rule_impact
+        assert [(rule.id, rule.name, rule.enabled) for rule in impact.rules] == [(created.id, created.name, True)]
+        payload = automation.TranscodePresetUpdate(definition=next_definition)
+        with pytest.raises(automation.TranscodeAutomationError, match="confirmation required"):
+            automation.update_transcode_preset(db, profile.id, payload)
         updated_profile = automation.update_transcode_preset(
-            db,
-            profile.id,
-            automation.TranscodePresetUpdate(definition=next_definition),
+            db, profile.id, payload.model_copy(update={"confirm_rule_impact": impact.token}),
         )
         assert updated_profile.version == profile.version + 1
         affected_rule = automation.serialize_transcode_rule(db, db.get(TranscodeRule, created.id))
@@ -589,6 +596,62 @@ def test_durable_record_skips_same_source_and_rule_version(tmp_path: Path) -> No
         assert "already processed" in (decision.reason or "")
 
 
+def test_automation_reset_and_failed_job_allow_reevaluation(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(automation, "get_transcode_capabilities", lambda _settings: _capabilities())
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda _settings: _capabilities())
+    settings = _settings(tmp_path)
+    with _session_factory()() as db:
+        media_file = _media_file(db, tmp_path)
+        automation.ensure_builtin_transcode_presets(db)
+        db.commit()
+        preset = db.scalar(select(TranscodePreset).where(TranscodePreset.builtin_key == "compatibility"))
+        rule = automation.create_transcode_rule(db, TranscodeRuleCreate(
+            name="Reevaluate",
+            library_ids=[media_file.library_id],
+            profile_id=preset.id,
+            skip_previously_evaluated=True,
+        ))
+        automation.update_transcode_rule(db, rule.id, TranscodeRuleUpdate(enabled=True))
+        scope = TranscodeAutomationScope(rule_ids=[rule.id])
+
+        def queue():
+            decision = automation.preview_transcode_automation(db, settings, scope).items[0]
+            assert decision.status == "matched", decision.reason
+            run = automation.create_transcode_automation_run(db, scope)
+            assert automation._queue_decision(
+                db, settings, decision, run_id=run.id, retry_failed=False, trigger="manual",
+            ) == "queued"
+            record = db.scalar(select(TranscodeAutomationRecord))
+            return db.get(TranscodeJob, record.transcode_job_id), run
+
+        completed, _ = queue()
+        with pytest.raises(ValueError, match="active"):
+            automation.reset_transcode_job_automation(db, completed.id)
+        completed.status = JobStatus.completed
+        automation.finalize_transcode_automation_record(db, completed)
+        assert automation.preview_transcode_automation(db, settings, scope).skipped == 1
+        record = db.scalar(select(TranscodeAutomationRecord))
+        record.status = "failed"
+        db.commit()
+        assert automation.preview_transcode_automation(db, settings, scope).matched == 1
+        record.status = "completed"
+        db.commit()
+
+        automation.reset_transcode_job_automation(db, completed.id)
+        automation.reset_transcode_job_automation(db, completed.id)
+        assert db.get(TranscodeJob, completed.id).status == JobStatus.completed
+
+        failed, run = queue()
+        failed.status = JobStatus.failed
+        failed.error = "FFmpeg failed"
+        automation.finalize_transcode_automation_record(db, failed)
+        automation.finalize_transcode_automation_record(db, failed)
+        assert db.scalar(select(TranscodeAutomationRecord)) is None
+        assert automation.get_transcode_automation_run(db, run.id).failed == 1
+        assert db.get(TranscodeJob, failed.id).error == "FFmpeg failed"
+        assert automation.preview_transcode_automation(db, settings, scope).matched == 1
+
+
 def test_preview_batches_profiles_and_existing_decisions(tmp_path: Path, monkeypatch) -> None:
     factory = _session_factory()
     settings = _settings(tmp_path)
@@ -659,7 +722,7 @@ def test_preview_batches_profiles_and_existing_decisions(tmp_path: Path, monkeyp
 
 
 def test_draft_rule_preview_uses_execution_logic_without_creating_work(tmp_path, monkeypatch):
-    from backend.app.models.entities import TranscodeJob
+    from backend.app.models.entities import TranscodeFormattingPreset, TranscodeJob
     from backend.app.schemas.transcoding import TranscodeRuleTestRequest
 
     settings = _settings(tmp_path)
@@ -667,6 +730,19 @@ def test_draft_rule_preview_uses_execution_logic_without_creating_work(tmp_path,
     monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda _: _capabilities())
     with _session_factory()() as db:
         media = _media_file(db, tmp_path)
+        source = tmp_path / "media" / "Movies" / media.relative_path
+        directory = source.parent / "Original folder"
+        directory.mkdir()
+        source.rename(directory / source.name)
+        media.relative_path = f"{directory.name}/{source.name}"
+        filename = TranscodeFormattingPreset(
+            kind="filename", name="Archive filename", definition={"template": "Encode {sourceName}"}
+        )
+        folder = TranscodeFormattingPreset(
+            kind="folder", name="Archive folder", definition={"template": "{folderName} Archive"}
+        )
+        db.add_all([filename, folder])
+        db.flush()
         preset = automation.create_transcode_preset(db, TranscodePresetCreate(name="Draft", definition=_profile_definition()))
         codec = TranscodeCondition(field="video_codec", operator="equals", value="hevc")
         size = TranscodeCondition(field="size", operator=">", value=10**20)
@@ -674,12 +750,14 @@ def test_draft_rule_preview_uses_execution_logic_without_creating_work(tmp_path,
         request = TranscodeRuleTestRequest(
             file_id=media.id, library_ids=[media.library_id], profile_id=preset.id,
             conditions=tree, output_mode="transcode_output", output_subfolder="preview",
+            filename_preset_id=filename.id, folder_preset_id=folder.id,
         )
         decision = automation.test_transcode_rule_draft(db, settings, request)
         assert [child.matched for child in decision.trace.children] == [True, False]
         assert decision.trace.matched == automation.condition_matches(media, tree, get_app_settings(db, settings))
         assert decision.status == "matched", decision.reason
         assert "preview/" in decision.output_relative_path
+        assert decision.output_relative_path.endswith("/Original folder Archive/Encode Movie.mkv")
         conflicting = request.model_copy(update={"conditions": _condition_group(codec, codec, operator="xor")})
         decision = automation.test_transcode_rule_draft(db, settings, conflicting)
         assert decision.status == "unmatched"
@@ -689,6 +767,67 @@ def test_draft_rule_preview_uses_execution_logic_without_creating_work(tmp_path,
         assert db.scalars(select(TranscodeRule)).all() == []
         assert db.scalars(select(TranscodeJob)).all() == []
         assert db.scalars(select(TranscodeAutomationRecord)).all() == []
+
+        with pytest.raises(automation.TranscodeAutomationError, match="Invalid filename formatting preset"):
+            automation.create_transcode_rule(db, TranscodeRuleCreate(
+                name="Wrong kind", profile_id=preset.id, library_ids=[media.library_id],
+                filename_preset_id=folder.id,
+            ))
+        saved = automation.create_transcode_rule(db, TranscodeRuleCreate(
+            name="Archive", profile_id=preset.id, library_ids=[media.library_id],
+            filename_preset_id=filename.id, folder_preset_id=folder.id,
+        ))
+        saved = automation.update_transcode_rule(db, saved.id, TranscodeRuleUpdate(enabled=True))
+        options = TranscodeAutomationScope(rule_ids=[saved.id])
+        assert automation.preview_transcode_automation(db, settings, options).items[0].output_path.endswith(
+            "/Original folder Archive/Encode Movie.mkv"
+        )
+        from backend.app.schemas.transcoding import TranscodeFormattingPresetUpdate
+        from backend.app.services.transcode_formatting_presets import (
+            FormattingPresetError,
+            list_formatting_presets,
+            update_formatting_preset,
+        )
+
+        def folder_impact():
+            return next(item.rule_impact for item in list_formatting_presets(db) if item.id == folder.id)
+
+        original_impact = folder_impact()
+        duplicate = automation.duplicate_transcode_rule(db, saved.id)
+        assert (duplicate.filename_preset_id, duplicate.folder_preset_id) == (filename.id, folder.id)
+        payload = TranscodeFormattingPresetUpdate(name="Updated archive folder", confirm_rule_impact=original_impact.token)
+        with pytest.raises(FormattingPresetError, match="confirmation required"):
+            update_formatting_preset(db, folder.id, payload)
+        latest_impact = folder_impact()
+        assert [rule.id for rule in latest_impact.rules] == [saved.id, duplicate.id]
+        updated = update_formatting_preset(db, folder.id, payload.model_copy(update={
+            "confirm_rule_impact": latest_impact.token,
+        }))
+        assert updated.name == payload.name
+        cleared = automation.update_transcode_rule(db, saved.id, TranscodeRuleUpdate(filename_preset_id=None))
+        assert cleared.filename_preset_id is None and cleared.folder_preset_id == folder.id
+        kept = automation.update_transcode_rule(db, saved.id, TranscodeRuleUpdate(filename_keep_original=True))
+        assert kept.filename_keep_original and kept.version > cleared.version
+        assert automation.preview_transcode_automation(db, settings, options).items[0].output_path.endswith(
+            "/Original folder Archive/Movie.mkv"
+        )
+        kept = automation.update_transcode_rule(
+            db, saved.id, TranscodeRuleUpdate(folder_preset_id=None, folder_keep_original=True),
+        )
+        duplicate = automation.duplicate_transcode_rule(db, saved.id)
+        assert duplicate.filename_keep_original and duplicate.folder_keep_original
+        assert automation.preview_transcode_automation(db, settings, options).items[0].output_path.endswith(
+            "/Original folder/Movie.mkv"
+        )
+        kept_draft = request.model_copy(update={
+            "filename_preset_id": None, "filename_keep_original": True,
+            "folder_preset_id": None, "folder_keep_original": True,
+        })
+        assert automation.test_transcode_rule_draft(db, settings, kept_draft).output_path.endswith(
+            "/Original folder/Movie.mkv"
+        )
+        with pytest.raises(automation.TranscodeAutomationError, match="Cannot keep the original filename"):
+            automation.update_transcode_rule(db, saved.id, TranscodeRuleUpdate(filename_preset_id=filename.id))
 
 
 @pytest.mark.parametrize(("guard", "size", "discarded"), [
@@ -707,3 +846,116 @@ def test_automation_output_size_guard(tmp_path, guard, size, discarded):
     else:
         transcoding.enforce_automation_output_size(job, result)
         assert result.stat().st_size == size
+
+
+def test_automation_remembers_non_matches_only_after_execution(tmp_path, monkeypatch):
+    from backend.app.db import session
+
+    factory = _session_factory()
+    monkeypatch.setattr(session, "SessionLocal", factory)
+    monkeypatch.setattr(automation, "get_transcode_capabilities", lambda _: _capabilities())
+    settings = _settings(tmp_path)
+
+    def run(scope):
+        with factory() as db:
+            queued = automation.create_transcode_automation_run(db, scope)
+        automation.process_transcode_automation_run(
+            settings, queued.id,
+            submit_job=lambda _: pytest.fail("A non-matching file queued a job"),
+            is_cancel_requested=lambda _: False,
+        )
+        with factory() as db:
+            return automation.get_transcode_automation_run(db, queued.id)
+
+    with factory() as db:
+        media = _media_file(db, tmp_path)
+        media.content_hash = "a" * 64
+        media.content_hash_algorithm = "sha256"
+        automation.ensure_builtin_transcode_presets(db)
+        db.commit()
+        profile = db.scalar(select(TranscodePreset).where(TranscodePreset.builtin_key == "compatibility"))
+        rule = automation.create_transcode_rule(db, TranscodeRuleCreate(
+            name="Skip non-matches",
+            library_ids=[media.library_id],
+            profile_id=profile.id,
+            conditions=_condition_group(TranscodeCondition(field="video_codec", operator="equals", value="av1")),
+            skip_previously_evaluated=True,
+        ))
+        automation.update_transcode_rule(db, rule.id, TranscodeRuleUpdate(enabled=True))
+        scope = TranscodeAutomationScope(rule_ids=[rule.id])
+        assert automation.preview_transcode_automation(db, settings, scope).unmatched == 1
+        assert db.scalar(select(TranscodeAutomationRecord)) is None
+        media_id = media.id
+
+    first = run(scope)
+    assert (first.status, first.unmatched, first.skipped) == ("completed", 1, 0)
+    second = run(scope)
+    assert (second.status, second.unmatched, second.skipped) == ("completed", 0, 1)
+
+    with factory() as db:
+        history = get_media_file_history(db, media_id)
+        assert history.items == []
+        assert [(entry.rule_name, entry.status) for entry in history.automation_outcomes] == [
+            ("Skip non-matches", "unmatched")
+        ]
+        updated = automation.update_transcode_rule(db, rule.id, TranscodeRuleUpdate(skip_previously_evaluated=False))
+        assert updated.version == rule.version
+        assert automation.preview_transcode_automation(db, settings, scope).unmatched == 1
+        automation.update_transcode_rule(db, rule.id, TranscodeRuleUpdate(skip_previously_evaluated=True))
+        assert automation.preview_transcode_automation(db, settings, scope).skipped == 1
+        updated = automation.update_transcode_rule(db, rule.id, TranscodeRuleUpdate(
+            name="Updated rule",
+            conditions=_condition_group(TranscodeCondition(field="video_codec", operator="equals", value="vp9")),
+        ))
+        assert updated.version > rule.version
+        assert automation.preview_transcode_automation(db, settings, scope).skipped == 1
+        assert get_media_file_history(db, media_id).automation_outcomes[0].rule_name == rule.name
+        media = db.get(MediaFile, media_id)
+        media.mtime += 1
+        db.commit()
+        assert automation.preview_transcode_automation(db, settings, scope).unmatched == 1
+
+        # The scanner retained the file ID and verified the content at its new location.
+        media.relative_path = "Other folder/Renamed.mkv"
+        media.filename = "Renamed.mkv"
+        db.commit()
+        assert automation.preview_transcode_automation(db, settings, scope).skipped == 1
+
+        media.content_hash = "b" * 64
+        db.commit()
+        assert automation.preview_transcode_automation(db, settings, scope).unmatched == 1
+
+
+def test_duplicate_rule_inserts_disabled_copy_after_source_with_tied_priorities(tmp_path: Path) -> None:
+    with _session_factory()() as db:
+        media = _media_file(db, tmp_path)
+        automation.ensure_builtin_transcode_presets(db)
+        db.commit()
+        profile = db.scalar(select(TranscodePreset).where(TranscodePreset.builtin_key == "compatibility"))
+        source = automation.create_transcode_rule(db, TranscodeRuleCreate(
+            name="Replace originals",
+            library_ids=[media.library_id],
+            profile_id=profile.id,
+            output_mode="replace_original",
+            conditions=_condition_group(TranscodeCondition(field="video_codec", operator="equals", value="hevc")),
+            skip_previously_evaluated=True,
+        ))
+        source = automation.approve_transcode_rule_replacement(db, source.id, TranscodeReplacementApproval(confirm=True))
+        source = automation.update_transcode_rule(db, source.id, TranscodeRuleUpdate(enabled=True))
+        next_rule = automation.create_transcode_rule(db, TranscodeRuleCreate(
+            name="Next rule", library_ids=source.library_ids, profile_id=source.profile_id,
+        ))
+
+        first = automation.duplicate_transcode_rule(db, source.id)
+        second = automation.duplicate_transcode_rule(db, source.id)
+
+        assert [rule.id for rule in automation.list_transcode_rules(db)] == [
+            source.id, second.id, first.id, next_rule.id,
+        ]
+        assert (first.name, second.name) == ("Replace originals copy", "Replace originals copy 2")
+        assert first.enabled is False
+        assert first.replacement_approved is False
+        for field in ("library_ids", "profile_id", "conditions", "output_mode", "output_subfolder",
+                      "prevent_output_growth", "skip_previously_evaluated"):
+            assert getattr(first, field) == getattr(source, field)
+        assert automation.serialize_transcode_rule(db, db.get(TranscodeRule, source.id)) == source

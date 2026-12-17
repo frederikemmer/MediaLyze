@@ -14,12 +14,15 @@ export function TranscodeRuleTest({ draft, presetName, resolutionCategories, aut
   const { t } = useTranslation();
   const optionsId = useId();
   const picker = useRef<HTMLDivElement>(null);
-  const [asset, setAsset] = useState<TranscodeRuleTestAsset | null>(null);
+  const [selectedAsset, setAsset] = useState<TranscodeRuleTestAsset | null>(null);
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const search = query.trim();
-  const [searchResult, setSearchResult] = useState<{ query: string; assets: TranscodeRuleTestAsset[]; failed?: boolean }>();
-  const currentSearch = searchResult?.query === search ? searchResult : undefined;
+  const libraryScope = [...draft.library_ids].sort((a, b) => a - b).join(",");
+  const searchKey = JSON.stringify([search, libraryScope]);
+  const asset = selectedAsset && draft.library_ids.includes(selectedAsset.library_id) ? selectedAsset : null;
+  const [searchResult, setSearchResult] = useState<{ key: string; assets: TranscodeRuleTestAsset[]; failed?: boolean }>();
+  const currentSearch = searchResult?.key === searchKey ? searchResult : undefined;
   const assets = currentSearch?.assets ?? [];
   const [test, setTest] = useState<{ request: string; result?: TranscodeRuleTestResult; error?: string }>();
   const canTest = draft.library_ids.length > 0 && draft.profile_id > 0 && validRuleConditions(draft.conditions);
@@ -40,17 +43,24 @@ export function TranscodeRuleTest({ draft, presetName, resolutionCategories, aut
   }, [open, asset]);
 
   useEffect(() => {
-    if (!open || !search) return;
+    if (selectedAsset && !asset) {
+      setAsset(null);
+      if (!open) setQuery("");
+    }
+  }, [asset, open, selectedAsset]);
+
+  useEffect(() => {
+    if (!open || !search || !libraryScope) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      api.searchTranscodeRuleAssets(search, controller.signal).then(files => {
-        if (!controller.signal.aborted) setSearchResult({ query: search, assets: files });
+      api.searchTranscodeRuleAssets(search, libraryScope.split(",").map(Number), controller.signal).then(files => {
+        if (!controller.signal.aborted) setSearchResult({ key: searchKey, assets: files });
       }).catch(() => {
-        if (!controller.signal.aborted) setSearchResult({ query: search, assets: [], failed: true });
+        if (!controller.signal.aborted) setSearchResult({ key: searchKey, assets: [], failed: true });
       });
     }, 180);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [open, search]);
+  }, [open, search, libraryScope, searchKey]);
 
   useEffect(() => {
     if (!request) return;
@@ -103,10 +113,10 @@ export function TranscodeRuleTest({ draft, presetName, resolutionCategories, aut
           (choices[event.key === "ArrowDown" ? Math.min(index + 1, choices.length - 1) : index - 1] ?? input)?.focus();
         }
       }}>
-        <RuleInput label={t(key + "testFileSearch")} value={query} maxLength={512} autoComplete="off"
-          aria-controls={open && search ? optionsId : undefined} placeholder={t(key + "titleOrFilename")}
+        <RuleInput label={t(key + "testFileSearch")} value={query} disabled={!libraryScope} maxLength={512} autoComplete="off"
+          aria-controls={open && search && libraryScope ? optionsId : undefined} placeholder={t(key + "titleOrFilename")}
           onChange={event => { setQuery(event.target.value); setOpen(true); }} />
-        {open && search && <ul id={optionsId} className="compatibility-profile-list transcode-rule-test-options" aria-label={t(key + "testFileSearch")}>
+        {open && search && libraryScope && <ul id={optionsId} className="compatibility-profile-list transcode-rule-test-options" aria-label={t(key + "testFileSearch")}>
           {assets.map(file => <li key={file.id} className="compatibility-profile-list-item">
             <button type="button" className="compatibility-profile-list-trigger" onClick={() => choose(file)}
               aria-label={file.title && file.title !== file.filename ? `${file.title} · ${file.filename}` : file.filename}>

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, delete, func, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, load_only, selectinload
 
 from backend.app.core.config import Settings
 from backend.app.models.entities import (
@@ -19,6 +20,7 @@ from backend.app.models.entities import (
     MediaFile,
     TranscodeAutomationRecord,
     TranscodeAutomationRun,
+    TranscodeFormattingPreset,
     TranscodeJob,
     TranscodePreset,
     TranscodeRule,
@@ -30,10 +32,12 @@ from backend.app.schemas.transcoding import (
     TranscodeAutomationScope,
     TranscodeCondition,
     TranscodeConditionGroup,
+    TranscodeFormattingDefinition,
     TranscodePresetCreate,
     TranscodePresetDefinition,
     TranscodePresetPlanRead,
     TranscodePresetRead,
+    TranscodePresetRuleImpact,
     TranscodePresetStreamRule,
     TranscodePresetUpdate,
     TranscodeReplacementApproval,
@@ -47,6 +51,7 @@ from backend.app.schemas.transcoding import (
     TranscodeRuleUpdate,
 )
 from backend.app.services.app_settings import get_app_settings
+from backend.app.services.duplicates import FILE_HASH_ALGORITHM
 from backend.app.services.languages import expand_language_search_terms, normalize_language_tag
 from backend.app.services.media_search import (
     SearchValidationError,
@@ -56,6 +61,7 @@ from backend.app.services.media_search import (
     _parse_size_value,
 )
 from backend.app.services.resolution_categories import classify_resolution_category
+from backend.app.services.transcode_preset_impact import preset_rule_impact, preset_rule_impacts
 from backend.app.services.transcoding import (
     TranscodeValidationError,
     _available_encoder,
@@ -78,6 +84,8 @@ class TranscodeAutomationError(ValueError):
 
 AUTOMATION_PAGE_SIZE = 50
 AUTOMATION_PREVIEW_QUERY_BATCH_SIZE = 400
+RULE_FORMATTING_PRESET_FIELDS = ("filename_preset_id", "folder_preset_id")
+RULE_FORMATTING_FIELDS = (*RULE_FORMATTING_PRESET_FIELDS, "filename_keep_original", "folder_keep_original")
 TERMINAL_AUTOMATION_STATUSES = {"completed", "failed", "canceled"}
 
 
@@ -90,7 +98,7 @@ def _preset_definition(preset: TranscodePreset) -> TranscodePresetDefinition:
         ) from exc
 
 
-def _preset_payload(preset: TranscodePreset, rule_count: int = 0) -> TranscodePresetRead:
+def _preset_payload(preset: TranscodePreset, impact: TranscodePresetRuleImpact | None = None) -> TranscodePresetRead:
     return TranscodePresetRead(
         id=preset.id,
         name=preset.name,
@@ -99,15 +107,15 @@ def _preset_payload(preset: TranscodePreset, rule_count: int = 0) -> TranscodePr
         is_builtin=bool(preset.is_builtin),
         builtin_key=preset.builtin_key,
         definition=_preset_definition(preset),
-        used_by_rule_count=rule_count,
+        used_by_rule_count=impact.total if impact else 0,
+        rule_impact=impact,
         created_at=preset.created_at,
         updated_at=preset.updated_at,
     )
 
 
 def serialize_transcode_preset(db: Session, preset: TranscodePreset) -> TranscodePresetRead:
-    count = int(db.scalar(select(func.count(TranscodeRule.id)).where(TranscodeRule.profile_id == preset.id)) or 0)
-    return _preset_payload(preset, count)
+    return _preset_payload(preset, preset_rule_impact(db, "profile_id", preset.id))
 
 
 def _preset_definition_for_builtin(key: str) -> TranscodePresetDefinition:
@@ -232,13 +240,8 @@ def list_transcode_presets(db: Session) -> list[TranscodePresetRead]:
             TranscodePreset.is_builtin.desc(), TranscodePreset.name.collate("NOCASE"), TranscodePreset.id
         )
     ).all()
-    counts = {
-        profile_id: int(count)
-        for profile_id, count in db.execute(
-            select(TranscodeRule.profile_id, func.count(TranscodeRule.id)).group_by(TranscodeRule.profile_id)
-        ).all()
-    }
-    return [_preset_payload(preset, counts.get(preset.id, 0)) for preset in presets]
+    impacts = preset_rule_impacts(db, ("profile_id",))
+    return [_preset_payload(preset, impacts.get(("profile_id", preset.id))) for preset in presets]
 
 
 def get_transcode_preset(db: Session, preset_id: int) -> TranscodePreset:
@@ -313,12 +316,19 @@ def update_transcode_preset(
     preset_id: int,
     payload: TranscodePresetUpdate,
 ) -> TranscodePresetRead:
+    db.execute(text("BEGIN IMMEDIATE"))
     preset = get_transcode_preset(db, preset_id)
     if preset.is_builtin:
         raise TranscodeAutomationError("Built-in transcoding presets are immutable; duplicate one to edit it")
     changes = payload.model_dump(exclude_unset=True, mode="json")
+    changes.pop("confirm_rule_impact", None)
+    impact = preset_rule_impact(db, "profile_id", preset.id)
     if not changes:
-        return _preset_payload(preset)
+        db.commit()
+        return _preset_payload(preset, impact)
+    if impact and payload.confirm_rule_impact != impact.token:
+        db.rollback()
+        raise TranscodeAutomationError("Rule impact confirmation required")
     if "name" in changes:
         name = str(changes["name"]).strip()
         if not name:
@@ -340,18 +350,14 @@ def update_transcode_preset(
     definition_changed = "definition" in changes
     preset.version += 1
     if definition_changed:
-        for rule in db.scalars(
-            select(TranscodeRule).where(
-                TranscodeRule.profile_id == preset.id,
-                TranscodeRule.output_mode == "replace_original",
-            )
-        ).all():
-            rule.replacement_approved_version = None
-            rule.enabled = False
-    db.commit()
+        db.execute(
+            update(TranscodeRule)
+            .where(TranscodeRule.profile_id == preset.id, TranscodeRule.output_mode == "replace_original")
+            .values(replacement_approved_version=None, enabled=False)
+        )
     cancel_queued_automation_work(db, profile_id=preset.id, reason="The referenced preset changed")
     db.refresh(preset)
-    return _preset_payload(preset)
+    return serialize_transcode_preset(db, preset)
 
 
 def delete_transcode_preset(db: Session, preset_id: int) -> None:
@@ -393,8 +399,8 @@ def _rule_conditions(rule: TranscodeRule) -> TranscodeConditionGroup | None:
         raise TranscodeAutomationError(f"Rule {rule.name!r} contains invalid conditions") from exc
 
 
-def _rule_payload(db: Session, rule: TranscodeRule) -> TranscodeRuleRead:
-    profile = get_transcode_preset(db, rule.profile_id)
+def _rule_payload(db: Session, rule: TranscodeRule, profile: TranscodePreset | None = None) -> TranscodeRuleRead:
+    profile = profile if profile is not None else get_transcode_preset(db, rule.profile_id)
     return TranscodeRuleRead(
         id=rule.id,
         name=rule.name,
@@ -409,6 +415,11 @@ def _rule_payload(db: Session, rule: TranscodeRule) -> TranscodeRuleRead:
         output_mode=rule.output_mode,
         output_subfolder=rule.output_subfolder or "",
         prevent_output_growth=rule.prevent_output_growth,
+        filename_keep_original=rule.filename_keep_original,
+        folder_keep_original=rule.folder_keep_original,
+        filename_preset_id=rule.filename_preset_id,
+        folder_preset_id=rule.folder_preset_id,
+        skip_previously_evaluated=rule.skip_previously_evaluated,
         replacement_approved=rule.replacement_approved_version == rule.version,
         created_at=rule.created_at,
         updated_at=rule.updated_at,
@@ -420,12 +431,13 @@ def serialize_transcode_rule(db: Session, rule: TranscodeRule) -> TranscodeRuleR
 
 
 def list_transcode_rules(db: Session) -> list[TranscodeRuleRead]:
-    return [
-        _rule_payload(db, rule)
-        for rule in db.scalars(
-            select(TranscodeRule).order_by(TranscodeRule.priority.asc(), TranscodeRule.id.asc())
-        ).all()
-    ]
+    rows = db.execute(
+        select(TranscodeRule, TranscodePreset)
+        .join(TranscodePreset, TranscodePreset.id == TranscodeRule.profile_id)
+        .options(load_only(TranscodePreset.id, TranscodePreset.name, TranscodePreset.version))
+        .order_by(TranscodeRule.priority, TranscodeRule.id)
+    )
+    return [_rule_payload(db, rule, profile) for rule, profile in rows]
 
 
 def get_transcode_rule(db: Session, rule_id: int) -> TranscodeRule:
@@ -447,6 +459,58 @@ def _validate_rule_output_layout(output_mode: str, output_subfolder: str) -> Non
         raise TranscodeAutomationError(
             "Output subfolders are only available for the Transcode_Output target"
         )
+
+
+def _rule_formatting_options(
+    db: Session,
+    filename_preset_id: int | None,
+    folder_preset_id: int | None,
+    presets: dict[int, TranscodeFormattingPreset] | None = None,
+    *,
+    filename_keep_original: bool = False,
+    folder_keep_original: bool = False,
+) -> dict[str, Any]:
+    options: dict[str, Any] = {}
+    for kind, preset_id, keep_original in (
+        ("filename", filename_preset_id, filename_keep_original),
+        ("folder", folder_preset_id, folder_keep_original),
+    ):
+        if keep_original:
+            if preset_id is not None:
+                raise TranscodeAutomationError(f"Cannot keep the original {kind} and apply a formatting preset")
+            options[f"{kind}_format_enabled"] = False
+            if kind == "filename":
+                options["filename_keep_original"] = True
+            continue
+        if preset_id is None:
+            continue
+        preset = presets.get(preset_id) if presets is not None else db.get(TranscodeFormattingPreset, preset_id)
+        if preset is None or preset.kind != kind:
+            raise TranscodeAutomationError(f"Invalid {kind} formatting preset")
+        definition = TranscodeFormattingDefinition.model_validate(preset.definition)
+        options.update({
+            f"{kind}_format_enabled": True,
+            f"{kind}_template": definition.template,
+            f"{kind}_template_override": True,
+            f"{kind}_metadata_separator": definition.metadata_separator,
+            f"{kind}_cleanup_preset": definition.cleanup_preset,
+            f"{kind}_cleanup_regex": definition.cleanup_regex,
+            f"{kind}_language_code_format": definition.language_code_format,
+        })
+        if kind == "filename":
+            options["filename_template_explicit_source"] = definition.source_name_explicit
+            options["include_subtitle_languages"] = False
+    return options
+
+
+def _rule_formatting_presets(db: Session, rules: list[TranscodeRule]) -> dict[int, TranscodeFormattingPreset]:
+    ids = {getattr(rule, field) for rule in rules for field in RULE_FORMATTING_PRESET_FIELDS} - {None}
+    if not ids:
+        return {}
+    return {
+        preset.id: preset
+        for preset in db.scalars(select(TranscodeFormattingPreset).where(TranscodeFormattingPreset.id.in_(ids)))
+    }
 
 
 def _rule_enabled_for_output(rule: TranscodeRule, requested: bool) -> bool:
@@ -473,6 +537,8 @@ def create_transcode_rule(db: Session, payload: TranscodeRuleCreate) -> Transcod
     normalized_libraries = _library_ids_exist(db, payload.library_ids)
     output_subfolder = _normalized_rule_output_subfolder(payload.output_subfolder)
     _validate_rule_output_layout(payload.output_mode, output_subfolder)
+    formatting = payload.model_dump(include=set(RULE_FORMATTING_FIELDS))
+    _rule_formatting_options(db, **formatting)
     # New rules are always disabled.  Replacement additionally requires the
     # separate one-time approval endpoint before it can ever be enabled.
     rule = TranscodeRule(
@@ -486,6 +552,8 @@ def create_transcode_rule(db: Session, payload: TranscodeRuleCreate) -> Transcod
         output_mode=payload.output_mode,
         output_subfolder=output_subfolder,
         prevent_output_growth=payload.prevent_output_growth,
+        **formatting,
+        skip_previously_evaluated=payload.skip_previously_evaluated,
         replacement_approved_version=None,
     )
     db.add(rule)
@@ -498,6 +566,45 @@ def create_transcode_rule(db: Session, payload: TranscodeRuleCreate) -> Transcod
     return _rule_payload(db, rule)
 
 
+def duplicate_transcode_rule(db: Session, rule_id: int) -> TranscodeRuleRead:
+    # Serialize concurrent duplicates so order and generated names stay consistent.
+    db.execute(text("BEGIN IMMEDIATE"))
+    source = get_transcode_rule(db, rule_id)
+    rules = db.scalars(select(TranscodeRule).order_by(TranscodeRule.priority, TranscodeRule.id)).all()
+    used_names = {rule.name.casefold() for rule in rules}
+    number = 1
+    while True:
+        suffix = " copy" if number == 1 else f" copy {number}"
+        name = f"{source.name[:255 - len(suffix)].rstrip()}{suffix}"
+        if name.casefold() not in used_names:
+            break
+        number += 1
+
+    # The copy sorts after the source by ID. Make room before any later rules,
+    # while preserving the order and versions of all existing rules.
+    for rule in rules[rules.index(source) + 1:]:
+        rule.priority += 1
+    duplicate = TranscodeRule(
+        name=name,
+        enabled=False,
+        priority=source.priority,
+        library_ids=list(source.library_ids),
+        conditions=deepcopy(source.conditions),
+        profile_id=source.profile_id,
+        output_mode=source.output_mode,
+        output_subfolder=source.output_subfolder,
+        prevent_output_growth=source.prevent_output_growth,
+        filename_keep_original=source.filename_keep_original,
+        folder_keep_original=source.folder_keep_original,
+        filename_preset_id=source.filename_preset_id,
+        folder_preset_id=source.folder_preset_id,
+        skip_previously_evaluated=source.skip_previously_evaluated,
+    )
+    db.add(duplicate)
+    db.commit()
+    return _rule_payload(db, duplicate)
+
+
 def update_transcode_rule(
     db: Session,
     rule_id: int,
@@ -508,7 +615,7 @@ def update_transcode_rule(
     if not changes:
         return _rule_payload(db, rule)
     relevant_change = any(
-        key in changes for key in {"conditions", "library_ids", "profile_id", "output_mode", "output_subfolder", "prevent_output_growth"}
+        key in changes for key in {"conditions", "library_ids", "profile_id", "output_mode", "output_subfolder", "prevent_output_growth", *RULE_FORMATTING_FIELDS}
     )
     disable_requested = changes.get("enabled") is False
     if "name" in changes:
@@ -536,12 +643,20 @@ def update_transcode_rule(
         else rule.output_subfolder or ""
     )
     _validate_rule_output_layout(next_output_mode, next_output_subfolder)
+    _rule_formatting_options(db, **{
+        field: changes.get(field, getattr(rule, field)) for field in RULE_FORMATTING_FIELDS
+    })
+    for field in RULE_FORMATTING_FIELDS:
+        if field in changes:
+            setattr(rule, field, changes[field])
     if "output_mode" in changes:
         rule.output_mode = next_output_mode
     if "output_subfolder" in changes:
         rule.output_subfolder = next_output_subfolder
     if "prevent_output_growth" in changes:
         rule.prevent_output_growth = payload.prevent_output_growth
+    if "skip_previously_evaluated" in changes:
+        rule.skip_previously_evaluated = payload.skip_previously_evaluated
     if "priority" in changes:
         rule.priority = int(payload.priority or 0)
     if "enabled" in changes:
@@ -1120,7 +1235,7 @@ def _condition_trace(media_file: MediaFile, node: TranscodeConditionGroup | Tran
     )
 
 
-def search_transcode_rule_assets(db: Session, query: str) -> list[TranscodeRuleTestAsset]:
+def search_transcode_rule_assets(db: Session, query: str, library_ids: list[int] | None = None) -> list[TranscodeRuleTestAsset]:
     query = query.strip()
     if not query:
         return []
@@ -1153,9 +1268,10 @@ def search_transcode_rule_assets(db: Session, query: str) -> list[TranscodeRuleT
         (or_(*(field.istartswith(query, autoescape=True) for field in fields)), 1),
         else_=2,
     )
+    scope = [] if library_ids is None else [MediaFile.library_id.in_(library_ids)]
     rows = db.execute(
         select(MediaFile.id, filename, title.label("title"), MediaFile.library_id)
-        .where(or_(*contains))
+        .where(*scope, or_(*contains))
         .order_by(rank, func.lower(filename), MediaFile.id)
         .limit(5)
     )
@@ -1181,6 +1297,7 @@ def test_transcode_rule_draft(db: Session, settings: Settings, payload: Transcod
     unchanged = saved is not None and (
         saved.profile_id == payload.profile_id and saved.output_mode == payload.output_mode
         and (saved.output_subfolder or "") == subfolder and saved.conditions == conditions
+        and all(getattr(saved, field) == getattr(payload, field) for field in RULE_FORMATTING_FIELDS)
         and saved.prevent_output_growth == payload.prevent_output_growth
         and set(saved.library_ids) == set(payload.library_ids)
     )
@@ -1188,11 +1305,12 @@ def test_transcode_rule_draft(db: Session, settings: Settings, payload: Transcod
         id=0, name="", version=1, enabled=True, priority=0,
         library_ids=payload.library_ids, conditions=conditions, profile_id=preset.id,
         output_mode=payload.output_mode, output_subfolder=subfolder, prevent_output_growth=payload.prevent_output_growth,
+        **payload.model_dump(include=set(RULE_FORMATTING_FIELDS)),
     )
     decision = _decision_for_file(
         db, settings, media_file, [draft], app_settings, get_transcode_capabilities(settings),
         retry_failed=False, profiles_by_id={preset.id: preset},
-        records_by_identity=None if unchanged else {},
+        records_by_file=None if unchanged else {},
     )
     return TranscodeRuleTestRead(
         in_scope=True, trace=trace, status=decision.status, reason=decision.reason,
@@ -1252,15 +1370,6 @@ def _active_rules(db: Session, rule_ids: list[int] | None = None) -> list[Transc
     return db.scalars(statement.order_by(TranscodeRule.priority.asc(), TranscodeRule.id.asc())).all()
 
 
-def _winning_rule(media_file: MediaFile, rules: list[TranscodeRule], app_settings) -> TranscodeRule | None:
-    for rule in rules:
-        if media_file.library_id not in {int(value) for value in (rule.library_ids or [])}:
-            continue
-        if condition_matches(media_file, _rule_conditions(rule), app_settings):
-            return rule
-    return None
-
-
 def _identity_key(media_file: MediaFile) -> str:
     return f"{media_file.library_id}:{media_file.library_root_id or 0}:{media_file.relative_path}"
 
@@ -1269,27 +1378,51 @@ def _current_source_state(media_file: MediaFile) -> tuple[int, float]:
     return int(media_file.size_bytes), float(media_file.mtime)
 
 
+def _source_sha256(media_file: MediaFile) -> str | None:
+    if media_file.content_hash_algorithm == FILE_HASH_ALGORITHM:
+        return media_file.content_hash
+    return None
+
+
 def _existing_record(
     db: Session,
     media_file: MediaFile,
     rule: TranscodeRule,
     profile: TranscodePreset,
+    records_by_file: dict[int, list[TranscodeAutomationRecord]] | None = None,
+    *,
+    reuse_rule_outcomes: bool = False,
 ) -> TranscodeAutomationRecord | None:
-    records = db.scalars(
-        select(TranscodeAutomationRecord).where(
-            TranscodeAutomationRecord.identity_key == _identity_key(media_file),
-            TranscodeAutomationRecord.rule_id == rule.id,
-            TranscodeAutomationRecord.rule_version == rule.version,
-            TranscodeAutomationRecord.profile_id == profile.id,
-            TranscodeAutomationRecord.profile_version == profile.version,
-        ).order_by(TranscodeAutomationRecord.created_at.desc())
-    ).all()
+    records = (
+        db.scalars(
+            select(TranscodeAutomationRecord)
+            .where(TranscodeAutomationRecord.source_file_id == media_file.id)
+            .order_by(TranscodeAutomationRecord.created_at.desc())
+        )
+        if records_by_file is None
+        else records_by_file.get(media_file.id, [])
+    )
+    identity = _identity_key(media_file)
+    source_sha256 = _source_sha256(media_file)
     current_size, current_mtime = _current_source_state(media_file)
     for record in records:
+        if record.rule_id != rule.id:
+            continue
+        same_configuration = (
+            record.rule_version == rule.version
+            and record.profile_id == profile.id
+            and record.profile_version == profile.version
+        )
+        if not same_configuration and not (reuse_rule_outcomes and record.status in {"unmatched", "completed"}):
+            continue
         result_state = (record.result_source_size, record.result_source_mtime)
         if record.status == "completed" and result_state[0] is not None and result_state[1] is not None:
             if result_state[0] == current_size and float(result_state[1]) == current_mtime:
                 return record
+        if record.identity_key != identity and source_sha256 and record.source_sha256_snapshot:
+            if record.source_sha256_snapshot == source_sha256:
+                return record
+            continue
         if record.source_size_snapshot == current_size and float(record.source_mtime_snapshot) == current_mtime:
             return record
     return None
@@ -1311,19 +1444,19 @@ def _preview_profiles(db: Session, rules: list[TranscodeRule]) -> dict[int, Tran
 def _preview_existing_records(
     db: Session,
     candidates: list[MediaFile],
-) -> dict[str, list[TranscodeAutomationRecord]]:
+) -> dict[int, list[TranscodeAutomationRecord]]:
     """Load durable decisions for one bounded candidate batch."""
-    records_by_identity: dict[str, list[TranscodeAutomationRecord]] = {}
-    identity_keys = list(dict.fromkeys(_identity_key(media_file) for media_file in candidates))
-    if identity_keys:
+    records_by_file: dict[int, list[TranscodeAutomationRecord]] = {}
+    file_ids = [media_file.id for media_file in candidates]
+    if file_ids:
         records = db.scalars(
             select(TranscodeAutomationRecord)
-            .where(TranscodeAutomationRecord.identity_key.in_(identity_keys))
+            .where(TranscodeAutomationRecord.source_file_id.in_(file_ids))
             .order_by(TranscodeAutomationRecord.created_at.desc())
-        ).all()
+        )
         for record in records:
-            records_by_identity.setdefault(record.identity_key, []).append(record)
-    return records_by_identity
+            records_by_file.setdefault(record.source_file_id, []).append(record)
+    return records_by_file
 
 
 def _record_skip_reason(record: TranscodeAutomationRecord, retry_failed: bool) -> str | None:
@@ -1331,8 +1464,8 @@ def _record_skip_reason(record: TranscodeAutomationRecord, retry_failed: bool) -
         return "A matching automation job is already queued or running"
     if record.status == "completed":
         return "This source state was already processed by the same rule and profile version"
-    if record.status in {"failed", "canceled"} and not retry_failed:
-        return "A previous attempt failed or was canceled; use explicit retry to run it again"
+    if record.status == "canceled" and not retry_failed:
+        return "A previous attempt was canceled; use explicit retry to run it again"
     return None
 
 
@@ -1346,7 +1479,9 @@ def _decision_for_file(
     *,
     retry_failed: bool,
     profiles_by_id: dict[int, TranscodePreset] | None = None,
-    records_by_identity: dict[str, list[TranscodeAutomationRecord]] | None = None,
+    formatting_presets: dict[int, TranscodeFormattingPreset] | None = None,
+    records_by_file: dict[int, list[TranscodeAutomationRecord]] | None = None,
+    non_matches: list[dict[str, Any]] | None = None,
 ) -> TranscodeAutomationDecisionRead:
     base = dict(
         file_id=media_file.id,
@@ -1354,14 +1489,55 @@ def _decision_for_file(
         relative_path=media_file.relative_path,
         filename=media_file.filename,
     )
-    rule = _winning_rule(media_file, rules, app_settings)
-    if rule is None:
+    last_cached_non_match = None
+    for rule in rules:
+        if media_file.library_id not in {int(value) for value in (rule.library_ids or [])}:
+            continue
+        profile = (
+            profiles_by_id.get(rule.profile_id)
+            if profiles_by_id is not None
+            else db.get(TranscodePreset, rule.profile_id)
+        )
+        existing = None
+        if profile is not None and (rule.skip_previously_evaluated or records_by_file is not None):
+            existing = _existing_record(
+                db, media_file, rule, profile, records_by_file,
+                reuse_rule_outcomes=rule.skip_previously_evaluated,
+            )
+        if rule.skip_previously_evaluated and existing is not None and existing.status == "unmatched":
+            last_cached_non_match = rule
+            continue
+        if rule.skip_previously_evaluated and existing is not None and _record_skip_reason(existing, retry_failed):
+            break
+        if condition_matches(media_file, _rule_conditions(rule), app_settings):
+            break
+        if profile is not None and existing is None and non_matches is not None:
+            source_root = media_file.library_root or media_file.library
+            non_matches.append(dict(
+                identity_key=_identity_key(media_file),
+                library_id=media_file.library_id,
+                source_file_id=media_file.id,
+                library_root_id=media_file.library_root_id,
+                relative_path=media_file.relative_path,
+                source_path_snapshot=str(Path(source_root.path) / media_file.relative_path),
+                source_size_snapshot=media_file.size_bytes,
+                source_mtime_snapshot=media_file.mtime,
+                source_sha256_snapshot=_source_sha256(media_file),
+                rule_id=rule.id,
+                rule_name_snapshot=rule.name,
+                rule_version=rule.version,
+                profile_id=profile.id,
+                profile_version=profile.version,
+                status="unmatched",
+            ))
+    else:
+        if last_cached_non_match is not None:
+            return TranscodeAutomationDecisionRead(
+                **base, status="skipped", rule_id=last_cached_non_match.id,
+                rule_name=last_cached_non_match.name, rule_version=last_cached_non_match.version,
+                reason="This source state previously did not match the rule",
+            )
         return TranscodeAutomationDecisionRead(**base, status="unmatched")
-    profile = (
-        profiles_by_id.get(rule.profile_id)
-        if profiles_by_id is not None
-        else db.get(TranscodePreset, rule.profile_id)
-    )
     if profile is None:
         return TranscodeAutomationDecisionRead(
             **base,
@@ -1386,36 +1562,20 @@ def _decision_for_file(
             status="blocked",
             reason="The winning replace-original rule needs approval for its current version",
         )
-    if records_by_identity is None:
+    if records_by_file is None and not rule.skip_previously_evaluated:
         existing = _existing_record(db, media_file, rule, profile)
-    else:
-        current_size, current_mtime = _current_source_state(media_file)
-        existing = None
-        for record in records_by_identity.get(_identity_key(media_file), []):
-            if (
-                record.rule_id != rule.id
-                or record.rule_version != rule.version
-                or record.profile_id != profile.id
-                or record.profile_version != profile.version
-            ):
-                continue
-            result_state = (record.result_source_size, record.result_source_mtime)
-            if record.status == "completed" and result_state[0] is not None and result_state[1] is not None:
-                if result_state[0] == current_size and float(result_state[1]) == current_mtime:
-                    existing = record
-                    break
-            if (
-                record.source_size_snapshot == current_size
-                and float(record.source_mtime_snapshot) == current_mtime
-            ):
-                existing = record
-                break
     if existing is not None:
         reason = _record_skip_reason(existing, retry_failed)
         if reason:
             return TranscodeAutomationDecisionRead(**base, **common, status="skipped", reason=reason)
     try:
         plan = materialize_transcode_preset(profile, media_file, capabilities, app_settings, output_mode=rule.output_mode)
+        formatting = _rule_formatting_options(
+            db, rule.filename_preset_id, rule.folder_preset_id, formatting_presets,
+            filename_keep_original=rule.filename_keep_original,
+            folder_keep_original=rule.folder_keep_original,
+        )
+        plan = plan.model_copy(update=formatting)
         plan.replacement_confirmed = rule.replacement_approved_version == rule.version
         validation = validate_transcode_plan(
             db,
@@ -1483,6 +1643,7 @@ def preview_transcode_automation(
     items: list[TranscodeAutomationDecisionRead] = []
     other_items: list[TranscodeAutomationDecisionRead] = []
     profiles_by_id = _preview_profiles(db, rules)
+    formatting_presets = _rule_formatting_presets(db, rules)
     counts = dict.fromkeys(("matched", "queued", "blocked", "skipped", "unmatched"), 0)
     after_id = 0
     remaining = total if scope.preview_all else min(scope.limit, total)
@@ -1492,7 +1653,7 @@ def preview_transcode_automation(
         )
         if not candidate_batch:
             break
-        records_by_identity = _preview_existing_records(db, candidate_batch)
+        records_by_file = _preview_existing_records(db, candidate_batch)
         for media_file in candidate_batch:
             decision = _decision_for_file(
                 db,
@@ -1503,7 +1664,8 @@ def preview_transcode_automation(
                 capabilities,
                 retry_failed=scope.retry_failed,
                 profiles_by_id=profiles_by_id,
-                records_by_identity=records_by_identity,
+                formatting_presets=formatting_presets,
+                records_by_file=records_by_file,
             )
             counts[decision.status] += 1
             if not scope.preview_all or (decision.status == "matched" and len(items) < scope.limit):
@@ -1665,35 +1827,19 @@ def cancel_queued_automation_work(
     profile_id: int | None = None,
     reason: str,
 ) -> int:
-    query = select(TranscodeJob).where(TranscodeJob.status == JobStatus.queued)
+    jobs = update(TranscodeJob).where(TranscodeJob.status == JobStatus.queued)
+    records = update(TranscodeAutomationRecord).where(TranscodeAutomationRecord.status == "queued")
     if rule_id is not None:
-        query = query.where(TranscodeJob.rule_id == rule_id)
+        jobs = jobs.where(TranscodeJob.rule_id == rule_id)
+        records = records.where(TranscodeAutomationRecord.rule_id == rule_id)
     if profile_id is not None:
-        query = query.where(TranscodeJob.profile_id == profile_id)
-    jobs = db.scalars(query).all()
-    job_ids = {job.id for job in jobs}
-    for job in jobs:
-        job.status = JobStatus.canceled
-        job.error = reason
-        job.finished_at = utc_now()
-    records = db.scalars(
-        select(TranscodeAutomationRecord).where(
-            TranscodeAutomationRecord.status == "queued",
-            *(
-                [TranscodeAutomationRecord.rule_id == rule_id]
-                if rule_id is not None
-                else [TranscodeAutomationRecord.profile_id == profile_id]
-                if profile_id is not None
-                else []
-            ),
-        )
-    ).all()
-    for record in records:
-        record.status = "canceled"
-        record.error = reason
-    if jobs or records:
-        db.commit()
-    return len(job_ids) + len(records)
+        jobs = jobs.where(TranscodeJob.profile_id == profile_id)
+        records = records.where(TranscodeAutomationRecord.profile_id == profile_id)
+    canceled_jobs = db.execute(jobs.values(status=JobStatus.canceled, error=reason, finished_at=utc_now()))
+    canceled_records = db.execute(records.values(status="canceled", error=reason))
+    canceled = canceled_jobs.rowcount + canceled_records.rowcount
+    db.commit()
+    return canceled
 
 
 def cancel_queued_automation_run_work(
@@ -1747,6 +1893,7 @@ def _rule_snapshot(rule: TranscodeRule, profile: TranscodePreset) -> dict[str, A
             "output_mode": rule.output_mode,
             "output_subfolder": rule.output_subfolder,
             "prevent_output_growth": rule.prevent_output_growth,
+            **{field: getattr(rule, field) for field in RULE_FORMATTING_FIELDS},
             "replacement_approved_version": rule.replacement_approved_version,
         },
         "profile": {
@@ -1795,8 +1942,12 @@ def _queue_decision(
         return "blocked"
     if source_stat.st_size != media_file.size_bytes or source_stat.st_mtime != media_file.mtime:
         return "skipped"
-    existing = _existing_record(db, media_file, rule, profile)
+    existing = _existing_record(
+        db, media_file, rule, profile, reuse_rule_outcomes=rule.skip_previously_evaluated,
+    )
     if existing is not None:
+        if rule.skip_previously_evaluated and existing.status == "unmatched":
+            return "skipped"
         reason = _record_skip_reason(existing, retry_failed)
         if reason:
             return "skipped"
@@ -1815,7 +1966,9 @@ def _queue_decision(
             source_path_snapshot=str(_source_paths(media_file).source),
             source_size_snapshot=media_file.size_bytes,
             source_mtime_snapshot=media_file.mtime,
+            source_sha256_snapshot=_source_sha256(media_file),
             rule_id=rule.id,
+            rule_name_snapshot=rule.name,
             rule_version=rule.version,
             profile_id=profile.id,
             profile_version=profile.version,
@@ -1906,6 +2059,10 @@ def process_transcode_automation_run(
             if not candidates:
                 break
             page += 1
+            profiles_by_id = _preview_profiles(db, rules)
+            formatting_presets = _rule_formatting_presets(db, rules)
+            records_by_file = _preview_existing_records(db, candidates)
+            non_matches: list[dict[str, Any]] = []
             for media_file in candidates:
                 decision = _decision_for_file(
                     db,
@@ -1915,6 +2072,10 @@ def process_transcode_automation_run(
                     app_settings,
                     capabilities,
                     retry_failed=scope.retry_failed,
+                    profiles_by_id=profiles_by_id,
+                    formatting_presets=formatting_presets,
+                    records_by_file=records_by_file,
+                    non_matches=non_matches,
                 )
                 status = decision.status
                 if status == "matched":
@@ -1950,6 +2111,8 @@ def process_transcode_automation_run(
                     run.skipped += 1
                 elif status == "unmatched":
                     run.unmatched += 1
+            if non_matches:
+                db.execute(insert(TranscodeAutomationRecord).on_conflict_do_nothing(), non_matches)
             after_id = candidates[-1].id
             processed += len(candidates)
             run.current_page = page
@@ -1974,6 +2137,26 @@ def process_transcode_automation_run(
         db.close()
 
 
+def reset_transcode_job_automation(db: Session, job_id: int) -> None:
+    job = db.get(TranscodeJob, job_id)
+    if job is None:
+        raise LookupError("Transcoding job not found")
+    if job.status in {JobStatus.queued, JobStatus.running}:
+        raise ValueError("Cancel or finish the active transcoding job before resetting automation")
+    if job.rule_id is None:
+        raise ValueError("This transcoding job has no automation rule")
+    identity = TranscodeAutomationRecord.transcode_job_id == job.id
+    if job.source_file_id is not None:
+        identity = or_(identity, TranscodeAutomationRecord.source_file_id == job.source_file_id)
+    db.execute(delete(TranscodeAutomationRecord).where(
+        TranscodeAutomationRecord.library_id == job.library_id,
+        TranscodeAutomationRecord.rule_id == job.rule_id,
+        TranscodeAutomationRecord.status.not_in(("queued", "running")),
+        identity,
+    ))
+    db.commit()
+
+
 def finalize_transcode_automation_record(db: Session, job: TranscodeJob) -> None:
     record = db.scalar(
         select(TranscodeAutomationRecord).where(TranscodeAutomationRecord.transcode_job_id == job.id).limit(1)
@@ -1986,7 +2169,7 @@ def finalize_transcode_automation_record(db: Session, job: TranscodeJob) -> None
         record.status = "completed"
         record.error = None
         try:
-            source_path = Path(job.source_path_snapshot)
+            source_path = Path(job.output_path_snapshot if job.output_mode == "replace_original" else job.source_path_snapshot)
             stat = source_path.stat()
             record.result_source_path = str(source_path)
             record.result_source_size = stat.st_size
@@ -2012,6 +2195,8 @@ def finalize_transcode_automation_record(db: Session, job: TranscodeJob) -> None
                 run.failed += 1
             else:
                 run.canceled += 1
+    if job.status == JobStatus.failed:
+        db.delete(record)
     db.commit()
 
 

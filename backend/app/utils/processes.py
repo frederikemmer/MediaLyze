@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 import subprocess
-from typing import Any
+from contextlib import contextmanager
+from threading import Event, Thread
+from typing import Any, Callable
 
 
 def get_hidden_subprocess_kwargs() -> dict[str, Any]:
@@ -35,3 +37,48 @@ def lower_background_process_priority(process) -> None:
         # Restricted containers and short-lived processes may not permit it.
         # Priority is best effort; it must never fail an otherwise valid job.
         pass
+
+
+@contextmanager
+def drain_transcode_process(
+    process: subprocess.Popen[str], cancel_requested: Callable[[], bool],
+):
+    """Drain diagnostics while progress is read and check cancellation even while FFmpeg is silent."""
+    stopped = Event()
+    stderr_tail = ""
+
+    def drain_diagnostics():
+        nonlocal stderr_tail
+        if process.stderr is not None:
+            for chunk in iter(lambda: process.stderr.read(4096), ""):
+                stderr_tail = (stderr_tail + chunk)[-32000:]
+
+    def watch_cancellation():
+        while not stopped.wait(0.25):
+            if cancel_requested():
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                return
+
+    diagnostics = Thread(target=drain_diagnostics, daemon=True)
+    cancellation = Thread(target=watch_cancellation, daemon=True)
+    diagnostics.start()
+    cancellation.start()
+
+    def read_diagnostics() -> str:
+        diagnostics.join()
+        return stderr_tail
+
+    try:
+        yield read_diagnostics
+    finally:
+        stopped.set()
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        cancellation.join()
+        diagnostics.join()

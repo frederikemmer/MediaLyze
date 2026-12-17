@@ -124,7 +124,10 @@ def _video_bit_depth(stream: dict[str, Any]) -> int | None:
 
     # HEVC/VP9/AV1 often omit the sample-depth fields. Infer only from known
     # pixel-format families; codec profiles and HDR alone do not prove depth.
-    pixel_format = stream.get("pix_fmt")
+    return video_pixel_format_bit_depth(stream.get("pix_fmt"))
+
+
+def video_pixel_format_bit_depth(pixel_format: str | None) -> int | None:
     if not isinstance(pixel_format, str):
         return None
     pixel_format = pixel_format.strip().lower()
