@@ -4,41 +4,35 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
-- Fill the transcoding `{dynRange}` naming token with SDR for tagged SDR and conventional untagged 8-bit video, or Unknown when the selected stream is inconclusive.
+## v0.22.0
 
-- Keep the selected video speed preset when resolving encoders automatically, offer encoder-specific choices in saved presets, and warn when falling back to the encoder default for incompatible values ([#206](https://github.com/frederikemmer/MediaLyze/issues/206)).
+This update expands transcoding automation with flexible naming, bulk job actions, and an optional trash folder for replaced originals. It also improves transcoding history, preserves file history across more moves, and makes job cancellation more reliable.
 
-- Limit the automation rule test file search to the libraries selected in the draft.
+MediaLyze now has a Discord server. [Join the MediaLyze Discord](https://discord.gg/xWqbtJFeAk) for setup help, feedback, and release announcements.
 
-- Show progress for bulk transcode actions, reduce database contention during transcoding, and keep FFmpeg cancellation responsive while progress output is silent.
+### ✨ New
 
-- Highlight pending replacement approval beside the automation rule switch.
+- **Bulk transcoding actions** let you cancel, retry, delete, or reset automation evaluations for selected jobs. Resetting an evaluation lets the rule check the file again.
+- **Automation rules** can be duplicated as inactive copies and can use saved formatting presets or preserve the original filename and folder independently. Preset editors show which rules use the preset and ask for confirmation before saving.
 
-- Let transcoding automation rules keep the original filename or folder name independently of formatting presets, with original names as the default in the rule editor.
+### ✨ Enhancements
 
-- Show the transcoding phase in a transparent gap in the progress bar in both themes.
+- Transcoding history shows source and result sizes. Expand active or completed jobs to see their recorded speed history.
+- The scanner preserves file history for checksum-confirmed moves between roots of the same library.
 
-- Update React Router and the desktop packaging dependencies minimatch and tar to address security advisories.
+### 🐛 Bug fixes
 
-- Select multiple transcodes for cancellation, retry, deletion, or automation-history reset. Failed transcodes can be evaluated again by their automation rule.
+- Keep cancellation responsive when FFmpeg stops reporting progress. If a progress write fails, mark the job as failed so it can be retried.
+- MKV transcodes automatically convert MOV text subtitles to SRT. The `{dynRange}` naming token now labels SDR sources and uses `Unknown` when the selected stream is inconclusive.
+- Keep compatible speed presets when the encoder is selected automatically and warn when falling back to the encoder default. ([#206](https://github.com/frederikemmer/MediaLyze/issues/206) in [#207](https://github.com/frederikemmer/MediaLyze/pull/207) by [@abu-tahir-0](https://github.com/abu-tahir-0))
 
-- Show a compact live transcoding progress column and move the recorded speed history into expandable details for active and past jobs.
+### 🔒 Security
 
-- Show before-and-after file sizes in transcoding history in place of live ETA, elapsed time, and phase. History also uses a narrower, independently resizable progress column.
+- Update React Router and desktop packaging dependencies to address security advisories.
 
-- Original replacement supports output formatting presets and an optional replacement trash with configurable size and file-count limits.
+### New Contributors
 
-- Preset editors show linked automation rules and ask for confirmation before saving changes that affect them.
-
-- Transcoding automation rules can apply saved filename and folder formatting presets.
-
-- Preserve file history across checksum-confirmed moves between roots in a library. For similar names, the scanner now also checks runtime and available video metadata.
-
-- Transcoding rules can skip previously evaluated files, including files that did not match the rule. File History displays rule outcomes, and the automation reuses them after scanner-recognized renames and moves.
-
-- Automation rules can be duplicated as disabled copies directly below the original.
-
-- Automatically convert MOV text subtitles to SRT for MKV transcodes and explain the conversion in the stream action tooltip.
+[@abu-tahir-0](https://github.com/abu-tahir-0) made their first contribution in [#207](https://github.com/frederikemmer/MediaLyze/pull/207)
 
 ## v0.21.0
 

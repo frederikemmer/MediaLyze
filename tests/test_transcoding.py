@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.core.config import Settings
@@ -1898,11 +1898,17 @@ def test_transcode_speed_history_retains_whole_run_with_bounded_samples(monkeypa
     assert all(later[0] - earlier[0] >= 10 for earlier, later in zip(history[:-2], history[1:-1]))
 
 
-@pytest.mark.parametrize("prevent_growth", [False, True])
-def test_successful_execution_publishes_variant_without_touching_source(monkeypatch, tmp_path, prevent_growth) -> None:
+@pytest.mark.parametrize("failure", [None, "output_growth", "progress_flush"])
+def test_execution_preserves_source(monkeypatch, tmp_path, failure) -> None:
     import backend.app.models.access  # Register the job authority table for isolated test runs.
 
     factory = _session_factory()
+    if failure == "progress_flush":
+        @event.listens_for(factory, "after_flush")
+        def fail_progress_flush(session, _flush_context):
+            if any(isinstance(job, TranscodeJob) and job.progress_percent == 50 for job in session.dirty):
+                raise RuntimeError("Unable to save progress")
+
     monkeypatch.setattr(transcoding, "SessionLocal", factory)
     monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
 
@@ -1956,7 +1962,7 @@ def test_successful_execution_publishes_variant_without_touching_source(monkeypa
         plan.video_streams[0].frame_rate = 12
         job, _validation = transcoding.queue_transcode_job(
             db, _settings(tmp_path), media_file, plan,
-            rule_snapshot={"rule": {"prevent_output_growth": True}} if prevent_growth else None,
+            rule_snapshot={"rule": {"prevent_output_growth": True}} if failure == "output_growth" else None,
         )
         job_id = job.id
         output_path = Path(job.output_path_snapshot)
@@ -1967,9 +1973,10 @@ def test_successful_execution_publishes_variant_without_touching_source(monkeypa
         completed = db.get(TranscodeJob, job_id)
         variant = db.scalar(select(TranscodeVariant).where(TranscodeVariant.job_id == job_id))
         assert completed is not None
-        if prevent_growth:
+        if failure:
             assert completed.status == JobStatus.failed
-            assert "exceeded the source size" in completed.error
+            expected_error = "Unable to save progress" if failure == "progress_flush" else "exceeded the source size"
+            assert expected_error in completed.error
             assert variant is None
             assert not output_path.exists()
             assert not Path(completed.temporary_path).exists()

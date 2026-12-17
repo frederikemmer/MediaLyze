@@ -3795,6 +3795,7 @@ def execute_transcode_job(
             db.commit()
         return job.library_id
     except TranscodeCancelled as exc:
+        db.rollback()
         if process is not None and process.poll() is None:
             process.terminate()
             try:
@@ -3813,6 +3814,7 @@ def execute_transcode_job(
     except Exception as exc:
         if process is not None and process.poll() is None:
             process.kill()
+        db.rollback()
         job = db.get(TranscodeJob, job_id)
         if job is not None:
             job.status = JobStatus.failed
