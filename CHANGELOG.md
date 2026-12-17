@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Windows desktop builds can download ffprobe from Gyan’s GitHub releases when its download site is unavailable.
+
 - Fill the transcoding `{dynRange}` naming token with SDR for tagged SDR and conventional untagged 8-bit video, or Unknown when the selected stream is inconclusive.
 
 - Keep the selected video speed preset when resolving encoders automatically, offer encoder-specific choices in saved presets, and warn when falling back to the encoder default for incompatible values ([#206](https://github.com/frederikemmer/MediaLyze/issues/206)).

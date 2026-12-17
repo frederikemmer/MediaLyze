@@ -189,11 +189,28 @@ jobs:
           $archivePath = Join-Path $env:RUNNER_TEMP "ffmpeg-release-essentials.zip"
           $extractPath = Join-Path $env:RUNNER_TEMP "ffmpeg-release-essentials"
 
-          Invoke-WebRequest `
-            -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" `
-            -OutFile $archivePath `
-            -MaximumRetryCount 3 `
-            -RetryIntervalSec 5
+          try {
+            Invoke-WebRequest `
+              -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" `
+              -OutFile $archivePath `
+              -MaximumRetryCount 3 `
+              -RetryIntervalSec 5
+          } catch {
+            Write-Warning "Gyan's download site failed. Trying its GitHub release assets."
+            $release = Invoke-RestMethod `
+              -Uri "https://api.github.com/repos/GyanD/codexffmpeg/releases/latest" `
+              -MaximumRetryCount 3 `
+              -RetryIntervalSec 5
+            $asset = $release.assets | Where-Object { $_.name -like "*-essentials_build.zip" } | Select-Object -First 1
+            if ($null -eq $asset) {
+              throw "Unable to locate the FFmpeg essentials ZIP in Gyan's latest GitHub release."
+            }
+            Invoke-WebRequest `
+              -Uri $asset.browser_download_url `
+              -OutFile $archivePath `
+              -MaximumRetryCount 3 `
+              -RetryIntervalSec 5
+          }
 
           if (Test-Path $extractPath) {
             Remove-Item $extractPath -Recurse -Force
