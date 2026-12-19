@@ -306,10 +306,17 @@ Repository automation, Docker and desktop publishing, manual workflow controls, 
 
 MediaLyze is an open-source project under active development. The current scope includes video, music, and audiobook analysis, scan management, statistics, file inspection, read-only connectors, and explicit transcoding. `main` tracks stable releases; `dev` may include changes beyond the latest release.
 
-### mentioned on
+### In the media
 
->[selfh.st](https://selfh.st/weekly/2026-03-13/)\
->[ServersatHome](https://www.youtube.com/watch?v=LU5q0GzsAIk)
+> “One of the things I like most about this app is that we can filter and sort our entire movie collection by bitrate.”
+>
+> — [Rubén Teruel, AVPasión](https://www.avpasion.com/tus-pelis-4k-buena-calidad-herramienta-dudas/) (translated from Spanish)
+
+> “This is incredibly useful if you're trying to identify files that are using outdated codecs, files that are unnecessarily large […]”
+>
+> — [ServersatHome (4:07)](https://www.youtube.com/watch?v=LU5q0GzsAIk&t=247s)
+
+Also featured in [selfh.st Weekly](https://selfh.st/weekly/2026-03-13/).
 
 ## Star History
 
