@@ -266,11 +266,56 @@ jobs:
           "${ffmpeg_bin}" -hide_banner -loglevel error -f lavfi -i color=c=black:s=64x64:d=0.1 -frames:v 1 -c:v mpeg4 -f null -
 
       - name: Build desktop artifacts
-        if: matrix.os != 'windows-latest'
+        if: matrix.os == 'ubuntu-latest'
         run: npm run dist -- --publish never
         working-directory: desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Build and sign macOS disk image
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        working-directory: desktop
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${CSC_LINK:?Missing MAC_CSC_LINK}" "${CSC_KEY_PASSWORD:?Missing MAC_CSC_KEY_PASSWORD}"
+          npm run dist -- --mac dmg --arm64 --publish never \
+            -c.appId=frederikemmer.medialyze -c.forceCodeSigning=true \
+            -c.mac.notarize=false -c.dmg.sign=true
+
+      - name: Notarize and verify macOS disk image
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        env:
+          APPLE_API_KEY: ${{ secrets.MAC_NOTARY_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.MAC_NOTARY_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.MAC_NOTARY_ISSUER_ID }}
+          EXPECTED_ASSET: ${{ matrix.asset }}
+        run: |
+          set -euo pipefail
+          : "${APPLE_API_KEY:?Missing MAC_NOTARY_API_KEY}" "${APPLE_API_KEY_ID:?Missing MAC_NOTARY_KEY_ID}" "${APPLE_API_ISSUER:?Missing MAC_NOTARY_ISSUER_ID}"
+          key_file="$(mktemp "${RUNNER_TEMP}/medialyze-notary.XXXXXX")"
+          mount_dir="$(mktemp -d)"
+          cleanup() {
+            rm -f "$key_file"
+            hdiutil detach "$mount_dir" >/dev/null 2>&1 || true
+            rmdir "$mount_dir" || true
+          }
+          trap cleanup EXIT
+          printf '%s\n' "$APPLE_API_KEY" > "$key_file"
+          codesign --verify --strict "$EXPECTED_ASSET"
+          xcrun notarytool submit "$EXPECTED_ASSET" --key "$key_file" \
+            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" \
+            --wait --output-format json | jq -e '.status == "Accepted"'
+          xcrun stapler staple "$EXPECTED_ASSET"
+          xcrun stapler validate "$EXPECTED_ASSET"
+          spctl --assess --type open --context context:primary-signature -vv "$EXPECTED_ASSET"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$EXPECTED_ASSET"
+          codesign --verify --deep --strict "$mount_dir/MediaLyze.app"
+          spctl --assess --type execute -vv "$mount_dir/MediaLyze.app"
 
       - name: Build desktop artifacts on Windows with retry
         if: matrix.os == 'windows-latest'

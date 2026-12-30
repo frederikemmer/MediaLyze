@@ -117,6 +117,16 @@ Three jobs run in parallel:
 
 Every job builds the frontend, packages the Python backend sidecar, bundles the platform-specific `ffprobe` and `ffmpeg`, creates the installer, and verifies the expected artifact. Windows, macOS, and Linux enumerate the packaged FFmpeg capabilities and run a one-frame encode; Linux additionally repeats the smoke test after extracting the AppImage.
 
+The macOS job builds with bundle ID `frederikemmer.medialyze`. It signs the app and disk image with Developer ID, submits the DMG to Apple, attaches the notarization ticket, and verifies the DMG and its bundled app with Gatekeeper before upload. Both release and manually dispatched development builds require these Actions secrets:
+
+| Secret | Value |
+| --- | --- |
+| `MAC_CSC_LINK` | Base64-encoded Developer ID Application PKCS#12 containing the signing certificate and private key |
+| `MAC_CSC_KEY_PASSWORD` | Password for the PKCS#12 export |
+| `MAC_NOTARY_API_KEY` | Contents of the App Store Connect team API private key (`.p8`) |
+| `MAC_NOTARY_KEY_ID` | App Store Connect API key ID |
+| `MAC_NOTARY_ISSUER_ID` | App Store Connect issuer ID |
+
 ### Manual development desktop build
 
 Development desktop artifacts are intentionally opt-in and are never created by a normal `dev` push.
