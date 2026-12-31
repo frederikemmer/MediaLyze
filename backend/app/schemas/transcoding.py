@@ -864,6 +864,7 @@ class TranscodeJobRead(BaseModel):
 
 
 class FileTranscodeRead(BaseModel):
+    release_year: int | None = None
     original: TranscodeFileSummary
     presets: dict[str, TranscodePlan] = Field(default_factory=dict)
     # Legacy response keys remain during the transition so older clients keep

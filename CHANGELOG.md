@@ -3,6 +3,8 @@
 All notable changes to this project will be documented in this file.
 
 ## vUnreleased
+
+- Use matched Jellyfin compatibility metadata for transcoding release years and omit empty parentheses in generated names.
 - GitHub Actions signs and notarizes macOS Apple Silicon builds and verifies the disk image and app with Gatekeeper before publishing.
 - Windows desktop builds can download ffprobe from Gyan’s GitHub releases when its download site is unavailable.
 

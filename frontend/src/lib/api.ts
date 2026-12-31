@@ -1948,6 +1948,7 @@ export type TranscodeVariant = {
 };
 
 export type FileTranscode = {
+  release_year?: number | null;
   original: TranscodeFileSummary;
   presets?: Record<"compatibility" | "storage" | "modern", TranscodePlan>;
   /** Legacy built-in-plan field retained for existing servers and clients. */

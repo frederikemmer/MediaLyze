@@ -29,6 +29,8 @@ from backend.app.models.entities import (
     ConnectorItem,
     ConnectorMediaMatch,
     ExternalSubtitle,
+    JellyfinItem,
+    JellyfinMediaMatch,
     JobStatus,
     Library,
     LibraryRoot,
@@ -1738,7 +1740,7 @@ def _connector_filename_metadata(db: Session, media_file: MediaFile) -> dict[str
         if result["movie_title"] is None and item.item_type.strip().lower() == "movie" and item.title:
             result["movie_title"] = item.title.strip() or None
         if result["release_year"] is None:
-            if item.production_year is not None:
+            if item.production_year and item.production_year > 0:
                 result["release_year"] = int(item.production_year)
             elif item.premiere_date is not None:
                 result["release_year"] = int(item.premiere_date.year)
@@ -1752,6 +1754,21 @@ def _connector_filename_metadata(db: Session, media_file: MediaFile) -> dict[str
             result["episode_number"] = int(item.index_number)
         if result["episode_title"] is None and item.item_type.strip().lower() == "episode" and item.title:
             result["episode_title"] = item.title.strip() or None
+
+    if result["release_year"] is None:
+        legacy_item = db.execute(
+            select(JellyfinItem.production_year, JellyfinItem.premiere_date)
+            .join(JellyfinMediaMatch, JellyfinMediaMatch.jellyfin_item_id == JellyfinItem.id)
+            .where(
+                JellyfinMediaMatch.media_file_id == media_file.id,
+                JellyfinMediaMatch.status == "matched",
+            )
+        ).one_or_none()
+        if legacy_item is not None:
+            if legacy_item.production_year and legacy_item.production_year > 0:
+                result["release_year"] = legacy_item.production_year
+            elif legacy_item.premiere_date is not None:
+                result["release_year"] = legacy_item.premiere_date.year
 
     return result
 
@@ -2063,7 +2080,7 @@ def _render_metadata_template(
     rendered = template
     for token, value in values.items():
         rendered = rendered.replace(f"{{{token}}}", value)
-    rendered = re.sub(r"\[\s*[,;|+\-]*\s*\]", "", rendered)
+    rendered = re.sub(r"\[\s*[,;|+\-]*\s*\]|\(\s*\)", "", rendered)
     rendered = re.sub(r"([\[,;|+])\s*([,;|+])", r"\1", rendered)
     rendered = re.sub(r"\s*,\s*(?=\])", "", rendered)
     rendered = re.sub(r"\[\s*,\s*", "[", rendered)
@@ -4191,6 +4208,7 @@ def get_file_transcode(db: Session, settings: Settings, media_file: MediaFile) -
     initial_presets = {"compatibility": initial_presets["compatibility"]}
     return FileTranscodeRead(
         original=_file_summary(original),
+        release_year=_connector_filename_metadata(db, media_file)["release_year"],
         presets=initial_presets,
         profiles=initial_presets,
         saved_presets=saved_presets,

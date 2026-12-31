@@ -450,9 +450,9 @@ function filenamePreviewValues(
   return {
     sourceName: cleanFilenameStem(file.filename.replace(/\.[^./\\]+$/, ""), plan),
     movieTitle,
-    releaseYear: plan.filename_release_year !== null && plan.filename_release_year !== undefined
+    releaseYear: plan.filename_release_year != null
       ? String(plan.filename_release_year)
-      : connectorReleaseYear(connectorSources),
+      : data.release_year === undefined ? connectorReleaseYear(connectorSources) : String(data.release_year ?? ""),
     resolution: width && height ? `${width}x${height}` : "",
     resolutionCategory: resolutionCategory?.label ?? "",
     dynRange: filenameDynamicRange(plan.dynamic_range, selectedVideo, primaryHdr),
@@ -494,7 +494,7 @@ function renderFilenamePreview(
     rendered = rendered.replaceAll(`{${token}}`, value);
   }
   rendered = rendered
-    .replace(/\[\s*[,;|+\-]*\s*\]/g, "")
+    .replace(/\[\s*[,;|+\-]*\s*\]|\(\s*\)/g, "")
     .replace(/([\[,;|+])\s*([,;|+])/g, "$1")
     .replace(/\s*,\s*(?=\])/g, "")
     .replace(/\[\s*,\s*/g, "[")
@@ -525,7 +525,7 @@ function renderFolderPreview(
     rendered = rendered.replaceAll(`{${token}}`, value);
   }
   rendered = rendered
-    .replace(/\[\s*[,;|+\-]*\s*\]/g, "")
+    .replace(/\[\s*[,;|+\-]*\s*\]|\(\s*\)/g, "")
     .replace(/([\[,;|+])\s*([,;|+])/g, "$1")
     .replace(/\s*,\s*(?=\])/g, "")
     .replace(/\[\s*,\s*/g, "[")

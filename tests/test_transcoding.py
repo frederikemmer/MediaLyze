@@ -18,6 +18,8 @@ from backend.app.models.entities import (
     ConnectorMediaMatch,
     ConnectorConnection,
     ExternalSubtitle,
+    JellyfinItem,
+    JellyfinMediaMatch,
     JobStatus,
     Library,
     LibraryRoot,
@@ -608,6 +610,31 @@ def test_filename_template_uses_preferred_connector_release_year(monkeypatch, tm
     assert validation.normalized_plan.filename_movie_title == "Movie"
     plan.filename_template = "{movieTitle} ({releaseYear}) - {sourceName}"
     assert transcoding.render_output_filename(media_file, validation.normalized_plan.model_copy(update={"filename_template": plan.filename_template})) == "Movie (2014) - Movie.mp4"
+
+
+@pytest.mark.parametrize("matched", [False, True])
+def test_filename_template_falls_back_to_matched_legacy_jellyfin_year(monkeypatch, tmp_path, matched):
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
+    with _session_factory()() as db:
+        media_file = _media_file(db, tmp_path)
+        item = JellyfinItem(jellyfin_item_id="movie", item_type="Movie", title="Movie", production_year=2012)
+        db.add(item)
+        db.flush()
+        db.add(JellyfinMediaMatch(
+            media_file_id=media_file.id, jellyfin_item_id=item.id, match_method="path",
+            status="matched" if matched else "unmatched",
+        ))
+        db.commit()
+
+        plan = _compatibility_plan()
+        plan.filename_template_override = True
+        plan.filename_template = "{sourceName} ({releaseYear})"
+        settings = _settings(tmp_path)
+        validation = transcoding.validate_transcode_plan(db, settings, media_file, plan)
+        details = transcoding.get_file_transcode(db, settings, media_file)
+
+    assert details.release_year == (2012 if matched else None)
+    assert validation.output_filename == ("Movie (2012).mp4" if matched else "Movie.mp4")
 
 
 def test_filename_template_uses_configured_resolution_category_label(monkeypatch, tmp_path) -> None:

@@ -3450,7 +3450,7 @@ export function UiElementsPage() {
                          <div className="transcode-filename-cleanup"><div className="transcode-filename-cleanup-heading"><span className="transcode-field-label"><span>Source filename cleanup</span><TooltipTrigger ariaLabel="Explain source filename cleanup" content="Presets use regular expressions; custom removes every match." /></span></div><label className="transcode-filename-field transcode-filename-cleanup-control"><span className="sr-only">Removal preset</span><select className="settings-choice-input transcode-control" defaultValue="square_brackets"><option value="none">Keep original filename</option><option value="square_brackets">Square brackets [ … ]</option><option value="custom">Custom regular expression</option></select></label></div>
                          <LanguageCodeFormatField className="transcode-filename-field transcode-language-code-field" kind="filename" ariaLabel="Language code format (filename formatting)" value="iso_639_1" onChange={() => {}} />
                        </div>
-                       <div className="transcode-filename-preview is-prominent"><span>Finished filename preview</span><code>Arrival [1920x1080, SDR, H264] [en] [de, fr].mp4</code></div>
+                       <div className="transcode-filename-preview is-prominent"><span>Finished filename preview</span><code>Arrival (2016) [1920x1080, SDR, H264] [en] [de, fr].mp4</code></div>
                     </div>
                   </section>
                   <section className="media-card library-settings-card transcode-filename-section transcode-folder-section is-expanded is-disabled">
