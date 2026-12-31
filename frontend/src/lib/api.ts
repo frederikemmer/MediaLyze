@@ -2198,6 +2198,7 @@ export type TranscodingSettings = {
   on_error: "continue" | "stop_queue";
   retry_count: number;
   existing_output: "fail" | "skip";
+  resume_interrupted_jobs: boolean;
   remove_partial_output: boolean;
   replacement_trash_enabled?: boolean;
   replacement_trash_directory?: string;

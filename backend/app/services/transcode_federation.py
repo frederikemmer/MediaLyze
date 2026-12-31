@@ -3058,6 +3058,10 @@ def _mark_remote_job_failed(db: Session, job: TranscodeJob, error: str, *, cance
     return job.library_id
 
 
+class TranscodeOriginShutdown(Exception):
+    """Stop origin orchestration while leaving the remote attempt resumable."""
+
+
 def execute_remote_transcode_job(
     job_id: int,
     settings: Settings,
@@ -3312,6 +3316,8 @@ def execute_remote_transcode_job(
             job.transfer_eta_seconds = 0.0
             job.finished_at = utc_now()
             db.commit()
+        return job.library_id
+    except TranscodeOriginShutdown:
         return job.library_id
     except FederationError as exc:
         job = db.get(TranscodeJob, job_id)

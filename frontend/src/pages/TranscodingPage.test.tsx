@@ -27,6 +27,7 @@ const appDataMock = vi.hoisted(() => ({
         on_error: "continue",
         retry_count: 0,
         existing_output: "fail",
+        resume_interrupted_jobs: true,
         remove_partial_output: true,
       },
       feature_flags: {
@@ -320,7 +321,7 @@ describe("TranscodingPage", () => {
       total: 3,
       items: [
         createJob(3, { status: "completed", rule_id: 7 }),
-        createJob(4, { status: "failed" }),
+        createJob(4, { status: "canceled" }),
         createJob(5, { status: "failed" }),
       ],
     });
@@ -350,8 +351,13 @@ describe("TranscodingPage", () => {
 
     fireEvent.click(selectAll);
     expect(selectAll).toBeChecked();
-    fireEvent.click(screen.getByRole("button", { name: "Retry selected" }));
+    const retrySelected = screen.getByRole("button", { name: "Retry selected" });
+    expect(retrySelected).toHaveAttribute("title", "Retry selected");
+    expect(retrySelected.textContent).toBe("");
+    fireEvent.click(retrySelected);
     await waitFor(() => expect(retry).toHaveBeenCalledTimes(2));
+    expect(retry).toHaveBeenCalledWith(4, plan);
+    expect(retry).toHaveBeenCalledWith(5, plan);
     expect(retry).not.toHaveBeenCalledWith(3, expect.anything());
     await waitFor(() => expect(screen.getByText("2 selected")).toBeInTheDocument());
     expect(screen.getByRole("checkbox", { name: "Select Naturefilm-3.mkv" })).toBeChecked();

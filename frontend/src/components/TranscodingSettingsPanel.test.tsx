@@ -31,6 +31,7 @@ const transcodingSettings: TranscodingSettings = {
   on_error: "continue",
   retry_count: 0,
   existing_output: "fail",
+  resume_interrupted_jobs: true,
   remove_partial_output: true,
 };
 

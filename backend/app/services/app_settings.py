@@ -257,6 +257,7 @@ def _deserialize_transcoding_settings(payload: Any) -> TranscodingSettingsRead:
         on_error=candidate.get("on_error", defaults.on_error),
         retry_count=int(candidate.get("retry_count", defaults.retry_count)),
         existing_output=candidate.get("existing_output", defaults.existing_output),
+        resume_interrupted_jobs=bool(candidate.get("resume_interrupted_jobs", defaults.resume_interrupted_jobs)),
         remove_partial_output=bool(candidate.get("remove_partial_output", defaults.remove_partial_output)),
         replacement_trash_enabled=candidate.get("replacement_trash_enabled", defaults.replacement_trash_enabled),
         replacement_trash_directory=candidate.get("replacement_trash_directory", defaults.replacement_trash_directory),

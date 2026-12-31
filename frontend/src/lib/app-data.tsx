@@ -53,6 +53,7 @@ const DEFAULT_TRANSCODING = {
   on_error: "continue" as const,
   retry_count: 0,
   existing_output: "fail" as const,
+  resume_interrupted_jobs: true,
   remove_partial_output: true,
 };
 
@@ -185,6 +186,8 @@ function normalizeAppSettings(payload: Partial<AppSettings> | null | undefined):
       on_error: payload?.transcoding?.on_error ?? DEFAULT_TRANSCODING.on_error,
       retry_count: payload?.transcoding?.retry_count ?? DEFAULT_TRANSCODING.retry_count,
       existing_output: payload?.transcoding?.existing_output ?? DEFAULT_TRANSCODING.existing_output,
+      resume_interrupted_jobs:
+        payload?.transcoding?.resume_interrupted_jobs ?? DEFAULT_TRANSCODING.resume_interrupted_jobs,
       remove_partial_output:
         payload?.transcoding?.remove_partial_output ?? DEFAULT_TRANSCODING.remove_partial_output,
       automation_trigger: payload?.transcoding?.automation_trigger ?? "scan",

@@ -2167,6 +2167,9 @@
     "delete": "Видалити",
     "yes": "Так",
     "no": "Ні",
+    "transcodeRestartRecovery": "Після перезапуску сервера",
+    "transcodeRestartResume": "Відновлювати перервані завдання",
+    "transcodeRestartCancel": "Скасовувати перервані завдання",
     "partialOutput": "Частковий результат",
     "replacementTestingNotice": "Ця функція ще тестується; можливі помилки, тому для звичайного використання її не рекомендовано."
   },

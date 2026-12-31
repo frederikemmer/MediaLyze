@@ -90,6 +90,7 @@ class TranscodingSettingsRead(BaseModel):
     on_error: Literal["continue", "stop_queue"] = "continue"
     retry_count: int = Field(default=0, ge=0, le=5)
     existing_output: Literal["fail", "skip"] = "fail"
+    resume_interrupted_jobs: bool = True
     remove_partial_output: bool = True
     replacement_trash_enabled: bool = False
     replacement_trash_directory: ReplacementTrashDirectory = "Replaced Originals"
@@ -108,6 +109,7 @@ class TranscodingSettingsUpdate(BaseModel):
     on_error: Literal["continue", "stop_queue"] | None = None
     retry_count: int | None = Field(default=None, ge=0, le=5)
     existing_output: Literal["fail", "skip"] | None = None
+    resume_interrupted_jobs: bool | None = None
     remove_partial_output: bool | None = None
     replacement_trash_enabled: bool | None = None
     replacement_trash_directory: ReplacementTrashDirectory | None = None

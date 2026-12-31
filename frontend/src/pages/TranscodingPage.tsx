@@ -56,13 +56,20 @@ type PresetKey = typeof PRESET_KEYS[number];
 type JobStatus = TranscodeJob["status"];
 type JobAction = "cancel" | "retry" | "delete" | "resetAutomation";
 
+const JOB_ACTION_ICONS = {
+  cancel: Square,
+  retry: RotateCcw,
+  delete: Trash2,
+  resetAutomation: History,
+};
+
 const JOB_ACTIONS = ["cancel", "retry", "delete", "resetAutomation"] as const;
 
 function canApplyJobAction(job: TranscodeJob, action: JobAction): boolean {
   const active = job.status === "queued" || job.status === "running";
   switch (action) {
     case "cancel": return active;
-    case "retry": return job.status === "failed" && job.source_file_id != null;
+    case "retry": return (job.status === "failed" || job.status === "canceled") && job.source_file_id != null;
     case "delete": return !active;
     case "resetAutomation": return !active && job.rule_id != null;
   }
@@ -395,13 +402,13 @@ function JobRow({
             >
               {pending === "cancel" ? <LoaderCircle className="spin" aria-hidden="true" /> : <Square aria-hidden="true" />}
             </button>
-          ) : job.status === "failed" ? (
+          ) : canApplyJobAction(job, "retry") ? (
             <button
               type="button"
               className="secondary icon-only-button transcoding-job-action"
               aria-label={t("transcoding.center.retryJob", { filename: fileLabel })}
               title={t("transcoding.center.retryJob", { filename: fileLabel })}
-              disabled={Boolean(pending) || !canApplyJobAction(job, "retry")}
+              disabled={Boolean(pending)}
               onClick={(event) => { event.stopPropagation(); onAction("retry"); }}
             >
               {pending === "retry" ? <LoaderCircle className="spin" aria-hidden="true" /> : <RotateCcw aria-hidden="true" />}
@@ -1140,17 +1147,23 @@ export function TranscodingPage() {
         {selectedJobs.length > 0 ? (
           <div className="transcoding-bulk-actions" role="group" aria-label={t("transcoding.center.bulkActions")}>
             <span>{t("transcoding.center.selectedJobs", { count: selectedJobs.length })}</span>
-            {JOB_ACTIONS.filter((action) => selectedJobs.some((job) => canApplyJobAction(job, action))).map((action) => (
-              <button
-                key={action}
-                type="button"
-                className="secondary"
-                disabled={Boolean(bulkProgress) || !selectedJobs.some((job) => canApplyJobAction(job, action) && !pendingActions.has(job.id))}
-                onClick={() => void applyJobAction(action, selectedJobs, true)}
-              >
-                {t(`transcoding.center.bulk.${action}`)}
-              </button>
-            ))}
+            {JOB_ACTIONS.filter((action) => selectedJobs.some((job) => canApplyJobAction(job, action))).map((action) => {
+              const Icon = JOB_ACTION_ICONS[action];
+              const label = t(`transcoding.center.bulk.${action}`);
+              return (
+                <button
+                  key={action}
+                  type="button"
+                  className="secondary icon-only-button transcoding-job-action"
+                  aria-label={label}
+                  title={label}
+                  disabled={Boolean(bulkProgress) || !selectedJobs.some((job) => canApplyJobAction(job, action) && !pendingActions.has(job.id))}
+                  onClick={() => void applyJobAction(action, selectedJobs, true)}
+                >
+                  <Icon aria-hidden="true" />
+                </button>
+              );
+            })}
           </div>
         ) : null}
         {bulkProgress ? (

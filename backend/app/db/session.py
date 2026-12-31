@@ -390,6 +390,7 @@ SQLITE_ADDITIVE_COLUMNS: dict[str, dict[str, str]] = {
         "assignment_mode": "ALTER TABLE transcode_jobs ADD COLUMN assignment_mode VARCHAR(16) NOT NULL DEFAULT 'local'",
         "processing_phase": "ALTER TABLE transcode_jobs ADD COLUMN processing_phase VARCHAR(48) NOT NULL DEFAULT 'queued'",
         "phase_detail": "ALTER TABLE transcode_jobs ADD COLUMN phase_detail VARCHAR(2048)",
+        "cancellation_requested": "ALTER TABLE transcode_jobs ADD COLUMN cancellation_requested BOOLEAN NOT NULL DEFAULT 0",
         "execution_attempt": "ALTER TABLE transcode_jobs ADD COLUMN execution_attempt INTEGER NOT NULL DEFAULT 0",
         "remote_attempt_id": "ALTER TABLE transcode_jobs ADD COLUMN remote_attempt_id VARCHAR(96)",
         "lease_token": "ALTER TABLE transcode_jobs ADD COLUMN lease_token VARCHAR(128)",

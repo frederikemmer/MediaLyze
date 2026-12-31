@@ -5,6 +5,8 @@ All notable changes to this project will be documented in this file.
 ## vUnreleased
 
 - Use matched Jellyfin compatibility metadata for transcoding release years and omit empty parentheses in generated names.
+- Resume interrupted transcoding jobs after server restarts by default, with an option to cancel them instead. Local encodes restart from the beginning.
+- Restart canceled transcoding jobs from history, individually or in bulk. Selected-job actions now use labeled icon buttons.
 - GitHub Actions signs and notarizes macOS Apple Silicon builds and verifies the disk image and app with Gatekeeper before publishing.
 - Windows desktop builds can download ffprobe from Gyan’s GitHub releases when its download site is unavailable.
 

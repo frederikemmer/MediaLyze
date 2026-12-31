@@ -2703,6 +2703,9 @@
     "delete": "Delete",
     "yes": "Yes",
     "no": "No",
+    "transcodeRestartRecovery": "After a server restart",
+    "transcodeRestartResume": "Resume interrupted jobs",
+    "transcodeRestartCancel": "Cancel interrupted jobs",
     "partialOutput": "Partial output",
     "replacementTestingNotice": "This feature is still being tested; errors are possible and it is not recommended for normal use."
   },

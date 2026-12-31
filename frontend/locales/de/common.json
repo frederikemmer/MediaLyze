@@ -2703,6 +2703,9 @@
     "delete": "Löschen",
     "yes": "Ja",
     "no": "Nein",
+    "transcodeRestartRecovery": "Nach einem Serverneustart",
+    "transcodeRestartResume": "Unterbrochene Jobs wieder aufnehmen",
+    "transcodeRestartCancel": "Unterbrochene Jobs abbrechen",
     "partialOutput": "Teil-Ausgabe",
     "replacementTestingNotice": "Dieses Feature wird noch getestet; Fehler sind möglich und es wird für die normale Nutzung nicht empfohlen."
   },

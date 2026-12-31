@@ -109,6 +109,8 @@ The file endpoint returns the original summary, FFprobe attachment breakdown, th
 
 ## Job center and comparison
 
+By default, queued and interrupted transcoding jobs return to the queue after the server restarts. Local encodes start again from the beginning with the same job and plan. Jobs assigned to a federation worker reconnect to their existing attempt. Under **Settings → Transcoding → After a server restart**, you can choose to cancel interrupted jobs. Jobs you explicitly cancel are excluded from recovery.
+
 The `/transcoding` page separates Active jobs from History, with library/status/time filters, compact progress and speed history, hardware details, cancellation, and deletion of terminal history entries. Deleting a terminal job retains media output and linked variants. The history API also supports `DELETE /api/transcode-jobs/{job_id}`.
 
 File Detail exposes linked versions below Preview, including separate `Transcode_Output` files, with left/right version selection when several versions exist. `VideoWipeCompare` synchronizes playback, seeking, volume, and mute state and provides a keyboard-operable wipe slider. The `/files/{file_id}/preview?compare={variant_id}` route remains available; metadata comparison uses `/files/compare?left={id}&right={id}`. Preview warns about duration differences and browser playback failures. Playback is an experimental inspection aid and depends on browser codec support.

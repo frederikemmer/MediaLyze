@@ -1431,6 +1431,7 @@ class TranscodeJob(TimestampMixin, Base):
     assignment_mode: Mapped[str] = mapped_column(String(16), default="local", nullable=False)
     processing_phase: Mapped[str] = mapped_column(String(48), default="queued", nullable=False)
     phase_detail: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    cancellation_requested: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     execution_attempt: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     remote_attempt_id: Mapped[str | None] = mapped_column(String(96), nullable=True)
     lease_token: Mapped[str | None] = mapped_column(String(128), nullable=True)

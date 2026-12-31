@@ -189,6 +189,14 @@ def test_transcoding_settings_ignore_legacy_global_device_selection(tmp_path) ->
     assert "selected_devices" not in stored.value["transcoding"]
 
 
+def test_transcoding_restart_recovery_defaults_to_resume_and_can_be_disabled(tmp_path) -> None:
+    settings = build_settings(tmp_path)
+    with build_session_factory()() as db:
+        assert get_app_settings(db, settings).transcoding.resume_interrupted_jobs is True
+        update_app_settings(db, AppSettingsUpdate(transcoding={"resume_interrupted_jobs": False}), settings)
+        assert get_app_settings(db, settings).transcoding.resume_interrupted_jobs is False
+
+
 def test_get_app_settings_preserves_season_zero_bonus_patterns(tmp_path) -> None:
     session_factory = build_session_factory()
     settings = build_settings(tmp_path)
@@ -609,6 +617,7 @@ def test_update_app_settings_persists_split_ignore_patterns_and_merges_effective
             "retry_count": 0,
             "existing_output": "fail",
             "remove_partial_output": True,
+            "resume_interrupted_jobs": True,
             "automation_trigger": "scan",
             "replacement_trash_enabled": False,
             "replacement_trash_directory": "Replaced Originals",

@@ -2167,6 +2167,9 @@
     "delete": "Eliminar",
     "yes": "Sí",
     "no": "No",
+    "transcodeRestartRecovery": "Tras reiniciar el servidor",
+    "transcodeRestartResume": "Reanudar las tareas interrumpidas",
+    "transcodeRestartCancel": "Cancelar las tareas interrumpidas",
     "partialOutput": "Salida parcial",
     "replacementTestingNotice": "Esta función todavía está en pruebas; puede fallar y no se recomienda para el uso normal."
   },

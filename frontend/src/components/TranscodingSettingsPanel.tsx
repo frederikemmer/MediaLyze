@@ -49,6 +49,7 @@ const DEFAULT_TRANSCODING_SETTINGS: TranscodingSettings = {
   on_error: "continue",
   retry_count: 0,
   existing_output: "fail",
+  resume_interrupted_jobs: true,
   remove_partial_output: true,
 };
 
@@ -796,6 +797,19 @@ export function TranscodingSettingsPanel({
             >
               <option value="fail">{t("transcoding.fail")}</option>
               <option value="skip">{t("transcoding.skip")}</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="transcoding-restart-recovery">{t("common.transcodeRestartRecovery")}</label>
+            <select
+              id="transcoding-restart-recovery"
+              className="settings-choice-input"
+              value={draft.resume_interrupted_jobs !== false ? "resume" : "cancel"}
+              disabled={!appSettingsLoaded || saving}
+              onChange={(event) => updateDraft("resume_interrupted_jobs", event.target.value === "resume")}
+            >
+              <option value="resume">{t("common.transcodeRestartResume")}</option>
+              <option value="cancel">{t("common.transcodeRestartCancel")}</option>
             </select>
           </div>
           <div className="field">

@@ -40,6 +40,7 @@ from backend.app.models.entities import (
     SubtitleStream,
     TranscodeFederationMember,
     TranscodeJob,
+    TranscodeResourceReservation,
     TranscodePreset,
     TranscodeVariant,
     TranscodeVariantGroup,
@@ -3686,6 +3687,7 @@ def execute_transcode_job(
     *,
     is_cancel_requested: Callable[[int], bool],
     settings: Settings | None = None,
+    is_shutting_down: Callable[[], bool] = lambda: False,
 ) -> int:
     db = SessionLocal()
     process: subprocess.Popen[str] | None = None
@@ -3743,7 +3745,7 @@ def execute_transcode_job(
             **get_hidden_subprocess_kwargs(),
         )
         lower_background_process_priority(process)
-        with drain_transcode_process(process, lambda: is_cancel_requested(job_id)) as read_diagnostics:
+        with drain_transcode_process(process, lambda: is_cancel_requested(job_id) or is_shutting_down()) as read_diagnostics:
             job.processing_phase = "transcoding"
             job.phase_detail = "FFmpeg is processing the source file"
             db.commit()
@@ -3768,6 +3770,8 @@ def execute_transcode_job(
             stderr = read_diagnostics()
         if is_cancel_requested(job_id):
             raise TranscodeCancelled("Transcoding was canceled")
+        if is_shutting_down():
+            return job.library_id
         if return_code != 0:
             raise RuntimeError((stderr or f"FFmpeg exited with code {return_code}").strip()[-32000:])
         current_stat = source_path.stat()
@@ -3882,26 +3886,52 @@ def cancel_transcode_job(db: Session, job_id: int) -> TranscodeJob:
     return job
 
 
-def recover_orphaned_transcode_jobs(db: Session) -> int:
+def recover_orphaned_transcode_jobs(db: Session, *, resume: bool) -> list[int]:
     jobs = db.scalars(
         select(TranscodeJob).where(TranscodeJob.status.in_([JobStatus.queued, JobStatus.running]))
+        .order_by(TranscodeJob.id)
     ).all()
     finished = utc_now()
+    resumed = []
     for job in jobs:
-        job.status = JobStatus.canceled
-        job.processing_phase = "canceled"
-        job.error = "Canceled during startup recovery"
-        job.finished_at = finished
-        if job.temporary_path and job.remove_partial_output:
-            _remove_temporary_output(Path(job.temporary_path), Path(job.output_path_snapshot))
+        job.phase_detail = None
+        if resume and not job.cancellation_requested:
+            resumed.append(job.id)
+            job.status = JobStatus.queued
+            job.processing_phase = "queued"
+            job.error = None
+            job.started_at = None
+            job.finished_at = None
+            if not job.remote_attempt_id:
+                job.progress_percent = 0
+                job.processed_seconds = 0
+                job.speed = None
+                job.speed_history = []
+                job.eta_seconds = None
+        else:
+            job.status = JobStatus.canceled
+            job.processing_phase = "canceled"
+            job.error = "Transcoding was canceled" if job.cancellation_requested else "Canceled during startup recovery"
+            job.finished_at = finished
+            if job.temporary_path and job.remove_partial_output:
+                _remove_temporary_output(Path(job.temporary_path), Path(job.output_path_snapshot))
     if jobs:
+        db.flush()
+        db.query(TranscodeResourceReservation).filter(
+            TranscodeResourceReservation.job_id.in_(
+                select(TranscodeJob.id).where(TranscodeJob.status == JobStatus.queued)
+            ),
+            TranscodeResourceReservation.status == "active",
+        ).update({"status": "expired", "released_at": finished}, synchronize_session=False)
         db.commit()
-    # Process restarts can bypass the worker's finally block. Terminal jobs
-    # must stop holding resource slots even when their lease is still valid.
-    from backend.app.services.transcode_federation import expire_resource_reservations
 
+    from backend.app.services.transcode_federation import expire_resource_reservations
     expire_resource_reservations(db)
-    return len(jobs)
+    from backend.app.services.transcode_automation import finalize_transcode_automation_record
+    for job in jobs:
+        if job.status == JobStatus.canceled:
+            finalize_transcode_automation_record(db, job)
+    return resumed
 
 
 def reconcile_transcode_variants(db: Session, library_id: int) -> int:

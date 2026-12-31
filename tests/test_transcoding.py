@@ -2052,11 +2052,36 @@ def test_startup_recovery_cancels_job_and_removes_temporary_output(monkeypatch, 
         job, _validation = transcoding.queue_transcode_job(db, _settings(tmp_path), media_file, _compatibility_plan())
         temporary_path = Path(job.temporary_path)
         temporary_path.write_bytes(b"partial")
-        recovered = transcoding.recover_orphaned_transcode_jobs(db)
+        recovered = transcoding.recover_orphaned_transcode_jobs(db, resume=False)
         db.refresh(job)
-        assert recovered == 1
+        assert recovered == []
         assert job.status == JobStatus.canceled
     assert not temporary_path.exists()
+
+
+@pytest.mark.parametrize("cancel_requested", [False, True])
+def test_startup_recovery_requeues_interrupted_job_only_without_user_cancellation(
+    monkeypatch, tmp_path, cancel_requested,
+) -> None:
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
+    with _session_factory()() as db:
+        media_file = _media_file(db, tmp_path)
+        job, _ = transcoding.queue_transcode_job(db, _settings(tmp_path), media_file, _compatibility_plan())
+        job.status = JobStatus.running
+        job.cancellation_requested = cancel_requested
+        job.progress_percent = 42
+        job.processed_seconds = 30
+        db.commit()
+
+        recovered = transcoding.recover_orphaned_transcode_jobs(db, resume=True)
+        if cancel_requested:
+            assert recovered == []
+            assert job.status == JobStatus.canceled
+        else:
+            assert recovered == [job.id]
+            assert job.status == JobStatus.queued
+            assert job.progress_percent == 0
+            assert job.processed_seconds == 0
 
 
 def test_transcode_process_drains_large_stderr_and_cancels_without_stdout() -> None:
@@ -2450,7 +2475,7 @@ def test_recovery_frees_unexpired_reservations_of_terminal_jobs(tmp_path, monkey
         reservation = reserve_resource(db, owner_installation_id="local", resource_type="gpu",
             device_id="videotoolbox0", capacity=1, job_id=job.id, lease_seconds=3600)
         db.commit()
-        transcoding.recover_orphaned_transcode_jobs(db)
+        transcoding.recover_orphaned_transcode_jobs(db, resume=True)
         db.refresh(reservation)
         assert reservation.status == "expired"
         replacement = reserve_resource(db, owner_installation_id="local", resource_type="gpu",

@@ -118,6 +118,7 @@ from backend.app.services.transcode_federation import (
     choose_worker_for_media_file,
     cleanup_federation_attempts,
     execute_remote_transcode_job,
+    TranscodeOriginShutdown,
     federation_enabled,
     queue_remote_transcode_job,
     release_resource_reservation,
@@ -250,6 +251,7 @@ class ScanRuntimeManager:
         self.jellyfin_match_recompute_last_error: str | None = None
         self.history_compression_submitted = False
         self.started = False
+        self.transcode_shutting_down = False
 
     def start(self) -> None:
         self.refresh_worker_settings()
@@ -266,10 +268,12 @@ class ScanRuntimeManager:
         self.refresh_jellyfin_schedule()
         self.refresh_connector_schedules()
         self._recover_orphaned_jobs()
-        self._recover_orphaned_transcode_jobs()
+        recovered_transcode_jobs = self._recover_orphaned_transcode_jobs()
         self._refresh_federation_transport()
         self._ensure_federation_maintenance_job()
         self._recover_orphaned_transcode_automation_runs()
+        for job_id in recovered_transcode_jobs:
+            self._submit_transcode_job(job_id)
         self.refresh_transcode_automation_schedule()
         self.request_update_check()
         self.sync_all_libraries()
@@ -284,6 +288,7 @@ class ScanRuntimeManager:
             if not self.started:
                 return
             self.started = False
+            self.transcode_shutting_down = True
 
         for timer in self.debounce_timers.values():
             timer.cancel()
@@ -1012,7 +1017,7 @@ class ScanRuntimeManager:
             if slot is not None:
                 slot.acquire()
             if not remote:
-                while local_reservation is None:
+                while local_reservation is None and not self.transcode_shutting_down:
                     reservation_db = SessionLocal()
                     try:
                         owner_id = get_federation_state(reservation_db, self.settings)["installation_id"]
@@ -1043,7 +1048,7 @@ class ScanRuntimeManager:
                             cancel_db.close()
                         return
                     time.sleep(0.25)
-            while True:
+            while not self.transcode_shutting_down:
                 with SessionLocal() as authorization_db:
                     if not admit_job(authorization_db, "transcode", job_id):
                         return
@@ -1051,18 +1056,21 @@ class ScanRuntimeManager:
                     library_id = execute_remote_transcode_job(
                         job_id,
                         self.settings,
-                        is_cancel_requested=self.is_transcode_cancel_requested,
+                        is_cancel_requested=self._check_remote_transcode_cancel,
                     )
                 else:
                     library_id = execute_transcode_job(
                         job_id,
                         is_cancel_requested=self.is_transcode_cancel_requested,
                         settings=self.settings,
+                        is_shutting_down=lambda: self.transcode_shutting_down,
                     )
                 db = SessionLocal()
                 try:
                     job = db.get(TranscodeJob, job_id)
                     if job is None:
+                        break
+                    if self.transcode_shutting_down and job.status in {JobStatus.running, JobStatus.queued}:
                         break
                     if job.status == JobStatus.failed and job.attempt <= job.retry_count:
                         job.status = JobStatus.queued
@@ -1124,6 +1132,12 @@ class ScanRuntimeManager:
                 self.cancel_requested_transcode_job_ids.discard(job_id)
             self.request_history_storage_refresh()
 
+    def _check_remote_transcode_cancel(self, job_id: int) -> bool:
+        canceled = self.is_transcode_cancel_requested(job_id)
+        if self.transcode_shutting_down and not canceled:
+            raise TranscodeOriginShutdown
+        return canceled
+
     def is_transcode_cancel_requested(self, job_id: int) -> bool:
         with self.lock:
             return job_id in self.cancel_requested_transcode_job_ids
@@ -1136,6 +1150,8 @@ class ScanRuntimeManager:
                 raise ValueError("Transcoding job not found")
             if job.status == JobStatus.running:
                 with self.lock:
+                    job.cancellation_requested = True
+                    db.commit()
                     self.cancel_requested_transcode_job_ids.add(job_id)
                 return job
             canceled = cancel_transcode_job(db, job_id)
@@ -2279,14 +2295,13 @@ class ScanRuntimeManager:
         finally:
             db.close()
 
-    def _recover_orphaned_transcode_jobs(self) -> None:
-        db = SessionLocal()
-        try:
-            recovered = recover_orphaned_transcode_jobs(db)
+    def _recover_orphaned_transcode_jobs(self) -> list[int]:
+        with SessionLocal() as db:
+            resume = get_app_settings(db, self.settings).transcoding.resume_interrupted_jobs
+            recovered = recover_orphaned_transcode_jobs(db, resume=resume)
             if recovered:
-                logger.info("Canceled %s orphaned transcoding job(s)", recovered)
-        finally:
-            db.close()
+                logger.info("Requeued %s interrupted transcoding job(s)", len(recovered))
+            return recovered
 
     def _recover_orphaned_transcode_automation_runs(self) -> None:
         db = SessionLocal()

@@ -1805,6 +1805,12 @@ def recover_orphaned_transcode_automation_runs(db: Session) -> int:
         select(TranscodeAutomationRecord).where(
             TranscodeAutomationRecord.automation_run_id.in_(run_ids),
             TranscodeAutomationRecord.status.in_(["queued", "running"]),
+            or_(
+                TranscodeAutomationRecord.transcode_job_id.is_(None),
+                TranscodeAutomationRecord.transcode_job_id.not_in(
+                    select(TranscodeJob.id).where(TranscodeJob.status.in_([JobStatus.queued, JobStatus.running]))
+                ),
+            ),
         )
     ).all()
     for record in records:
