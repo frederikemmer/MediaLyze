@@ -33,6 +33,7 @@ from backend.app.models.entities import (
     Library,
     LibraryRoot,
     MediaFile,
+    MediaFileHistory,
     ScanStatus,
     SubtitleStream,
     TranscodeFederationMember,
@@ -3415,6 +3416,7 @@ def queue_transcode_job(
         source_path_snapshot=str(paths.source),
         source_size_snapshot=source_stat.st_size,
         source_mtime_snapshot=source_stat.st_mtime,
+        source_video_snapshot=transcode_source_video_snapshot(media_file),
         output_path_snapshot=validation.output_path,
         output_relative_path=output_relative_path,
         output_mode=validation.output_mode,
@@ -3986,14 +3988,53 @@ def _attachment_summaries(media_file: MediaFile) -> list[TranscodeAttachmentSumm
     return attachments
 
 
-@dataclass(frozen=True, slots=True)
-class TranscodeSourceMetadata:
-    primary_video_codec: str | None
-    primary_video_hdr_type: str | None
+def _transcode_dynamic_range(hdr_type: str | None, color_transfer: str | None) -> str | None:
+    if hdr_type:
+        return hdr_type
+    if color_transfer in {"bt709", "smpte170m", "smpte240m", "iec61966-2-1", "bt2020-10", "bt2020-12"}:
+        return "SDR"
+    return None
+
+
+def transcode_source_video_snapshot(media_file: MediaFile) -> dict[str, str | None]:
+    primary = min(media_file.video_streams, key=lambda stream: stream.stream_index, default=None)
+    return {
+        "codec": media_file.primary_video_codec,
+        "dynamic_range": _transcode_dynamic_range(
+            media_file.primary_video_hdr_type, primary.color_transfer if primary else None,
+        ),
+    }
+
+
+def _historical_source_video(db: Session, job: TranscodeJob) -> dict[str, str | None]:
+    if job.source_file_id is None:
+        return {}
+    filename = job.source_path_snapshot.replace("\\", "/").rsplit("/", 1)[-1]
+    snapshot = db.scalar(
+        select(MediaFileHistory.snapshot)
+        .where(
+            MediaFileHistory.media_file_id == job.source_file_id,
+            MediaFileHistory.library_id == job.library_id,
+            MediaFileHistory.filename == filename,
+            MediaFileHistory.captured_at <= job.created_at,
+        )
+        .order_by(MediaFileHistory.captured_at.desc(), MediaFileHistory.id.desc())
+        .limit(1)
+    )
+    if not snapshot or (
+        snapshot.get("size_bytes"), snapshot.get("mtime")
+    ) != (job.source_size_snapshot, job.source_mtime_snapshot):
+        return {}
+    streams = snapshot.get("video_streams") or []
+    primary = min(streams, key=lambda stream: stream.get("stream_index", 0), default={})
+    return {
+        "codec": snapshot.get("video_codec") or primary.get("codec"),
+        "dynamic_range": _transcode_dynamic_range(snapshot.get("hdr_type"), primary.get("color_transfer")),
+    }
 
 
 def serialize_transcode_job(
-    job: TranscodeJob, source_file: MediaFile | TranscodeSourceMetadata | None = None,
+    db: Session, job: TranscodeJob, source_files: dict | None = None,
 ) -> TranscodeJobRead:
     payload = TranscodeJobRead.model_validate(job)
     from backend.app.services.access_jobs import origin_for
@@ -4001,21 +4042,47 @@ def serialize_transcode_job(
     payload.status = job.status.value if hasattr(job.status, "value") else str(job.status)
     if payload.status == "completed" and payload.result_size_bytes is None:
         payload.result_size_bytes = job.result_transfer_total_bytes or None
-    if source_file is not None:
-        payload.source_video_codec = source_file.primary_video_codec
-        payload.source_dynamic_range = source_file.primary_video_hdr_type
+    source_video = job.source_video_snapshot
+    if source_video is None:
+        if source_files is None:
+            source_files = _source_files_for_jobs(db, [job])
+        source = source_files.get(job.source_file_id)
+        if source is not None and (source.size_bytes, source.mtime) == (
+            job.source_size_snapshot, job.source_mtime_snapshot,
+        ):
+            source_video = {
+                "codec": source.primary_video_codec,
+                "dynamic_range": _transcode_dynamic_range(source.primary_video_hdr_type, source.color_transfer),
+            }
+        else:
+            source_video = _historical_source_video(db, job)
+    payload.source_video_codec = source_video.get("codec")
+    payload.source_dynamic_range = source_video.get("dynamic_range")
     return payload
 
 
-def _source_files_for_jobs(db: Session, jobs: list[TranscodeJob]) -> dict[int, TranscodeSourceMetadata]:
-    source_ids = {job.source_file_id for job in jobs if job.source_file_id is not None}
+def _source_files_for_jobs(db: Session, jobs: list[TranscodeJob]) -> dict:
+    source_ids = {
+        job.source_file_id for job in jobs
+        if job.source_file_id is not None and job.source_video_snapshot is None
+    }
     if not source_ids:
         return {}
+    transfer = (
+        select(VideoStream.color_transfer)
+        .where(VideoStream.media_file_id == MediaFile.id)
+        .order_by(VideoStream.stream_index)
+        .limit(1)
+        .scalar_subquery()
+    )
     return {
-        row.id: TranscodeSourceMetadata(row.primary_video_codec, row.primary_video_hdr_type)
+        row.id: row
         for row in db.execute(
-            select(MediaFile.id, MediaFile.primary_video_codec, MediaFile.primary_video_hdr_type)
-            .where(MediaFile.id.in_(source_ids))
+            select(
+                MediaFile.id, MediaFile.size_bytes, MediaFile.mtime,
+                MediaFile.primary_video_codec, MediaFile.primary_video_hdr_type,
+                transfer.label("color_transfer"),
+            ).where(MediaFile.id.in_(source_ids))
         )
     }
 
@@ -4045,7 +4112,7 @@ def _serialize_transcode_jobs(db: Session, jobs: list[TranscodeJob]) -> list[Tra
     }
     payloads: list[TranscodeJobRead] = []
     for job in jobs:
-        payload = serialize_transcode_job(job, source_files.get(job.source_file_id))
+        payload = serialize_transcode_job(db, job, source_files)
         if payload.status == "completed" and payload.result_size_bytes is None:
             payload.result_size_bytes = legacy_result_sizes.get(job.result_file_id)
         if job.target_member_id:

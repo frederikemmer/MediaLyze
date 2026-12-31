@@ -2160,7 +2160,19 @@ def test_list_library_files_matches_custom_resolution_category_labels_and_return
     assert page.items[0].resolution_category_label == "UHD"
 
 
-def test_list_library_files_matches_default_letterboxed_resolution_categories_by_width() -> None:
+@pytest.mark.parametrize(
+    ("resolution_filter", "codec_filter", "expected"),
+    [
+        ("<4k", "H.264", ["movie-1080p.mkv", "movie-wqhd.mkv"]),
+        ("< 4k", "h264", ["movie-1080p.mkv", "movie-wqhd.mkv"]),
+        (">=4k", "!h.264", ["movie-4k.mkv", "movie-cropped-4k.mkv"]),
+        ("<=1080p", "", ["movie-1080p.mkv", "movie-wqhd.mkv"]),
+        (">1080p", "h.265", ["movie-4k.mkv", "movie-cropped-4k.mkv"]),
+    ],
+)
+def test_list_library_files_matches_default_letterboxed_resolution_categories_by_width(
+    resolution_filter, codec_filter, expected,
+) -> None:
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
@@ -2197,9 +2209,18 @@ def test_list_library_files_matches_default_letterboxed_resolution_categories_by
             )
             db.add(media_file)
             db.flush()
-            db.add(VideoStream(media_file_id=media_file.id, stream_index=0, codec="hevc", width=width, height=height))
+            db.add(VideoStream(
+                media_file_id=media_file.id, stream_index=0,
+                codec="h264" if index <= 2 else "hevc", width=width, height=height,
+            ))
         db.commit()
 
+        filtered_page = list_library_files(
+            db, library.id, limit=50,
+            search_filters=LibraryFileSearchFilters(
+                search_resolution=resolution_filter, search_video_codec=codec_filter,
+            ),
+        )
         four_k_page = list_library_files(
             db,
             library.id,
@@ -2213,6 +2234,7 @@ def test_list_library_files_matches_default_letterboxed_resolution_categories_by
             search_filters=LibraryFileSearchFilters(search_resolution="1080p"),
         )
 
+    assert [item.filename for item in filtered_page.items] == expected
     assert [item.filename for item in four_k_page.items] == ["movie-4k.mkv", "movie-cropped-4k.mkv"]
     assert [item.filename for item in ten_eighty_page.items] == ["movie-1080p.mkv", "movie-wqhd.mkv"]
 

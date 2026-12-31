@@ -1398,6 +1398,7 @@ class TranscodeJob(TimestampMixin, Base):
     source_size_snapshot: Mapped[int] = mapped_column(Integer, nullable=False)
     result_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source_mtime_snapshot: Mapped[float] = mapped_column(Float, nullable=False)
+    source_video_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     output_path_snapshot: Mapped[str] = mapped_column(String(4096), nullable=False)
     output_relative_path: Mapped[str] = mapped_column(String(2048), nullable=False)
     output_mode: Mapped[str] = mapped_column(String(32), default="same_directory", nullable=False)
@@ -1803,6 +1804,7 @@ class MediaFileHistory(Base):
     __table_args__ = (
         Index("ix_media_file_history_library_path_captured_at", "library_id", "relative_path", "captured_at"),
         Index("ix_media_file_history_captured_at", "captured_at"),
+        Index("ix_media_file_history_file_captured_at", "media_file_id", "captured_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

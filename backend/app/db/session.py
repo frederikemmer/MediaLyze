@@ -376,6 +376,7 @@ SQLITE_ADDITIVE_COLUMNS: dict[str, dict[str, str]] = {
         "retry_count": "ALTER TABLE transcode_jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0",
         "attempt": "ALTER TABLE transcode_jobs ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0",
         "cpu_budget_percent": "ALTER TABLE transcode_jobs ADD COLUMN cpu_budget_percent INTEGER",
+        "source_video_snapshot": "ALTER TABLE transcode_jobs ADD COLUMN source_video_snapshot JSON",
         "cpu_thread_budget": "ALTER TABLE transcode_jobs ADD COLUMN cpu_thread_budget INTEGER",
         "device_id": "ALTER TABLE transcode_jobs ADD COLUMN device_id VARCHAR(128)",
         "hardware_backend": "ALTER TABLE transcode_jobs ADD COLUMN hardware_backend VARCHAR(32)",
@@ -515,6 +516,7 @@ SQLITE_INDEX_STATEMENTS: tuple[str, ...] = (
         "ON media_file_history (library_id, relative_path, captured_at)"
     ),
     "CREATE INDEX IF NOT EXISTS ix_media_file_history_captured_at ON media_file_history (captured_at)",
+    "CREATE INDEX IF NOT EXISTS ix_media_file_history_file_captured_at ON media_file_history (media_file_id, captured_at)",
     (
         "CREATE INDEX IF NOT EXISTS ix_connector_items_resolved_locator "
         "ON connector_items (resolved_library_root_id, resolved_relative_path_key)"

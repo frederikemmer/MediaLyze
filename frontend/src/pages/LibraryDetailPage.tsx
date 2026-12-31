@@ -29,6 +29,7 @@ import {
   useDeferredValue,
   useEffect,
   useEffectEvent,
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -92,6 +93,7 @@ import {
   serializeLibraryFileSearchFilters,
   validateLibraryFileSearchField,
   type LibraryFileMetadataSearchField,
+  syncMetadataSearchWidth,
 } from "../lib/library-file-search";
 import {
   getLibraryFileColumnWidths,
@@ -2108,6 +2110,14 @@ export function LibraryDetailPage() {
   const dataTableShellRef = useRef<HTMLDivElement | null>(null);
   const headerCellRefs = useRef<Partial<Record<FileColumnKey, HTMLDivElement | null>>>({});
   const searchToolsHeaderRef = useRef<HTMLDivElement | null>(null);
+  const attachSearchToolsHeader = useCallback((element: HTMLDivElement | null) => {
+    searchToolsHeaderRef.current = element;
+    const cleanupWidth = syncMetadataSearchWidth(element);
+    return () => {
+      cleanupWidth?.();
+      searchToolsHeaderRef.current = null;
+    };
+  }, []);
   const searchToolsBodyRef = useRef<HTMLDivElement | null>(null);
   const inflightRequestGateRef = useRef(new InflightPageRequestGate());
   const resizeStateRef = useRef<{
@@ -4210,7 +4220,7 @@ export function LibraryDetailPage() {
                   }
                   headerAddon={
                     !isEditingTableView ? (
-                      <div ref={searchToolsHeaderRef} className="data-table-search-layout">
+                      <div ref={attachSearchToolsHeader} className="data-table-search-layout">
                         <div className="metadata-search-control metadata-search-control-base search-filter-picker">
                           <button
                             type="button"

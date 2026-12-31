@@ -439,6 +439,17 @@ def _text_token_patterns(token: str) -> list[str]:
     return [f"%{token}%"]
 
 
+def _video_codec_token_patterns(token: str) -> list[str]:
+    aliases = {
+        "h.264": ("h264",),
+        "h264": ("h.264",),
+        "h.265": ("h265", "hevc"),
+        "h265": ("h.265", "hevc"),
+        "hevc": ("h265", "h.265"),
+    }
+    return [f"%{value}%" for value in (token, *aliases.get(token, ()))]
+
+
 def _language_token_patterns(token: str) -> list[str]:
     return sorted({f"%{term}%" for term in expand_language_search_terms(token)})
 
@@ -548,7 +559,23 @@ def _apply_resolution_filter(query, primary_video_streams, raw_value: str, resol
     resolution_label = resolution_label_expr(primary_video_streams)
     category_terms = resolution_category_search_terms(resolution_categories)
 
-    for term in search_terms(raw_value):
+    for term in search_terms(re.sub(r"([<>]=?)\s+", r"\1", raw_value)):
+        comparison = re.fullmatch(r"(<=|>=|<|>)(.+)", term.value)
+        if comparison and (category_id := category_terms.get(comparison[2])) is not None:
+            operator = comparison[1]
+            target_index = next(index for index, category in enumerate(resolution_categories) if category.id == category_id)
+            boundary = target_index + (operator in {"<", ">="})
+            max_edge = func.coalesce(resolution_max_edge_expr(primary_video_streams), 0)
+            min_edge = func.coalesce(resolution_min_edge_expr(primary_video_streams), 0)
+            upper_categories = [
+                and_(max_edge >= category.min_width, min_edge >= category.min_height)
+                for category in resolution_categories[:boundary]
+            ]
+            upper = or_(*upper_categories) if upper_categories else literal(False)
+            clause = and_(min_edge > 0, ~upper if operator.startswith("<") else upper)
+            query = _apply_clause(query, clause, negated=term.negated)
+            continue
+
         resolution_match = _RESOLUTION_RE.match(term.value)
         if resolution_match:
             width = int(resolution_match.group(1))
@@ -690,6 +717,7 @@ def apply_field_search_filters(
             query,
             primary_video_streams.c.codec,
             normalized.search_video_codec,
+            token_builder=_video_codec_token_patterns,
             use_fts=use_fts,
             fts_columns=("primary_video_codec",),
             fts_parameter_prefix="video_codec_fts",

@@ -3526,7 +3526,7 @@ def file_transcode_start(
         raise HTTPException(status_code=status_code, detail=message) from exc
     except FederationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    return serialize_transcode_job(job, db.get(MediaFile, file_id))
+    return serialize_transcode_job(db, job)
 
 
 @router.get("/transcode-jobs/active", response_model=TranscodeJobPageRead)
@@ -3563,7 +3563,7 @@ def transcode_job_detail(
     job = db.get(TranscodeJob, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Transcoding job not found")
-    return serialize_transcode_job(job, db.get(MediaFile, job.source_file_id) if job.source_file_id else None)
+    return serialize_transcode_job(db, job)
 
 
 @router.delete("/transcode-jobs/{job_id}", status_code=204)
@@ -3596,7 +3596,7 @@ def transcode_job_cancel(
 ) -> TranscodeJobRead:
     try:
         job = runtime.cancel_transcode(job_id)
-        return serialize_transcode_job(job, db.get(MediaFile, job.source_file_id) if job.source_file_id else None)
+        return serialize_transcode_job(db, job)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

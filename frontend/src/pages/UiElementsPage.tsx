@@ -14,6 +14,7 @@ import { PasskeysPanel } from "../components/PasskeysPanel";
 import { PasswordRequirements } from "../components/PasswordRequirements";
 import { AccountsPanel } from "../components/AccountsPanel";
 import { emptyPolicy } from "../lib/auth";
+import { syncMetadataSearchWidth } from "../lib/library-file-search";
 import { TableQualityScore } from "../components/TableQualityScore";
 import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -2344,25 +2345,34 @@ export function UiElementsPage() {
                   </div>
                 </div>
               </VariantCard>
-              <VariantCard title="Structured search · compact metadata rows" source={`${libraryDetail} > Analyzed files`} classes={["async-panel-header-status", "metadata-search-fields", "metadata-search-row", "metadata-search-control", "metadata-search-icon-button", "metadata-search-remove", "data-table-search-layout"]}>
+              <VariantCard title="Structured search · compact metadata rows" source={`${libraryDetail} > Analyzed files`} status="Additional filters match the width of the file and path search." classes={["async-panel-header-status", "metadata-search-fields", "metadata-search-row", "metadata-search-control", "metadata-search-icon-button", "metadata-search-remove", "data-table-search-layout"]}>
                 <div className="stack">
                   <div className="library-layout-panel-analyzed-files">
-                    <div className="panel-header">
-                      <div className="data-table-search-layout">
-                        <div className="metadata-search-control metadata-search-control-base search-filter-picker">
-                          <button type="button" className="search-filter-picker-button" aria-label="Add metadata search field">
-                            <Plus size={18} aria-hidden="true" />
-                          </button>
-                          <span className="metadata-search-icon-button metadata-search-icon-button-middle" aria-hidden="true">
-                            <Search size={16} />
-                          </span>
-                          <input type="search" placeholder="Search file and path" aria-label="Search files and metadata" />
+                    <div className="async-panel">
+                      <div className="panel-header">
+                        <div className="panel-title-row"><h2>Analyzed files</h2></div>
+                        <div className="async-panel-header-status">
+                          <div ref={syncMetadataSearchWidth} className="data-table-search-layout">
+                            <div className="metadata-search-control metadata-search-control-base search-filter-picker">
+                              <button type="button" className="search-filter-picker-button" aria-label="Add metadata search field">
+                                <Plus size={18} aria-hidden="true" />
+                              </button>
+                              <span className="metadata-search-icon-button metadata-search-icon-button-middle" aria-hidden="true">
+                                <Search size={16} />
+                              </span>
+                              <input type="search" placeholder="Search file and path" aria-label="Search files and metadata" />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="data-table-tools data-table-tools-search">
+                        <div className="metadata-search-fields">
+                          <SearchFilterFixture />
+                          <SearchFilterFixture invalid />
                         </div>
                       </div>
                     </div>
                   </div>
-                  <SearchFilterFixture />
-                  <SearchFilterFixture invalid />
                 </div>
               </VariantCard>
               <VariantCard title="Ignore pattern rows" source={`${settings} > Ignore patterns`} classes={["ignore-pattern-section", "ignore-pattern-row", "settings-choice-input", "ignore-pattern-action-button"]} wide>
@@ -2796,12 +2806,12 @@ export function UiElementsPage() {
                       <tbody>
                         <tr className="transcoding-job-row status-running is-expanded" tabIndex={0} aria-expanded="true">
                           <td className="transcoding-file-cell"><span className="transcoding-status-icon status-running"><Play aria-hidden="true" /></span><span className="transcoding-file-copy"><strong className="transcoding-file-name" title="/media/Naturefilm_4K.mkv">Naturefilm_4K.mkv</strong><span className="transcoding-file-meta">Movies · Storage profile</span></span></td>
-                          <td className="transcoding-target-cell"><strong>H.265 / HEVC</strong><span>3840×2160 · MKV · HDR10</span></td>
+                          <td className="transcoding-target-cell"><strong>H.265 / HEVC</strong><span>3840×2160 · MKV · Preserve</span></td>
                           <td className="transcoding-hardware-cell"><span className="transcoding-hardware-main"><span className="transcoding-hardware-dot status-available" /><strong>NVIDIA RTX 3080</strong></span><span>NVENC · hardware encoder</span></td>
                           <td className="transcoding-progress-cell"><TranscodeProgressSummary job={{ status: "running", progress_percent: 64, eta_seconds: 720, speed: "3.2x", processing_phase: "transcoding", phase_detail: "FFmpeg is processing the source file" }} t={t} /></td>
                           <td className="transcoding-actions-cell"><button type="button" className="secondary icon-only-button transcoding-job-action" aria-label="Stop"><Square aria-hidden="true" /></button><a href="#" className="secondary icon-only-button transcoding-job-action" aria-label="Open source file" title="Open source file"><SquareArrowOutUpRight aria-hidden="true" /></a></td>
                         </tr>
-                        <tr className="transcoding-job-detail-row status-running"><td colSpan={5}><div className="transcoding-job-detail-grid"><div className="transcoding-job-detail-path"><div className="transcoding-job-paths"><span title="/media/Naturefilm_4K.mkv">Naturefilm_4K.mkv</span><span aria-hidden="true">↓</span><span title="/Transcode_Output/Naturefilm_4K.hevc.mkv">Naturefilm_4K.hevc.mkv</span></div><dl className="transcoding-job-transform-list"><div><dt>Codec</dt><dd><span>H.264 / AVC</span><span className="transcoding-transform-arrow" aria-hidden="true">→</span><span>H.265 / HEVC</span></dd></div><div><dt>Dynamic range</dt><dd><span>SDR</span><span className="transcoding-transform-arrow" aria-hidden="true">→</span><span>HDR10</span></dd></div></dl></div><div className="transcoding-job-detail-time"><dl className="transcoding-job-detail-list"><div><dt>Start time</dt><dd>Sep 7, 2026, 12:00 PM</dd></div><div><dt>Duration so far</dt><dd>28 min</dd></div><div><dt>ETA</dt><dd>12 min</dd></div></dl></div><div className="transcoding-job-detail-side"><span className="transcoding-hardware-availability status-available"><span className="transcoding-hardware-dot" />Available</span><span className="transcoding-detail-muted">Required: NVENC (HEVC)</span></div></div><div className="transcoding-job-detail-footer"><details className="transcoding-job-command"><summary>FFmpeg log</summary><code>ffmpeg -i Naturefilm_4K.mkv -c:v hevc_nvenc Naturefilm_4K.hevc.mkv</code></details><div className="transcoding-detail-links"><a href="#"><SquareArrowOutUpRight aria-hidden="true" />Open result</a></div></div></td></tr>
+                        <tr className="transcoding-job-detail-row status-running"><td colSpan={5}><div className="transcoding-job-detail-grid"><div className="transcoding-job-detail-path"><div className="transcoding-job-paths"><span title="/media/Naturefilm_4K.mkv">Naturefilm_4K.mkv</span><span aria-hidden="true">↓</span><span title="/Transcode_Output/Naturefilm_4K.hevc.mkv">Naturefilm_4K.hevc.mkv</span></div><dl className="transcoding-job-transform-list"><div><dt>Codec</dt><dd><span>H.264 / AVC</span><span className="transcoding-transform-arrow" aria-hidden="true">→</span><span>H.265 / HEVC</span></dd></div><div><dt>Dynamic range</dt><dd><span>SDR</span><span className="transcoding-transform-arrow" aria-hidden="true">→</span><span>SDR</span></dd></div></dl></div><div className="transcoding-job-detail-time"><dl className="transcoding-job-detail-list"><div><dt>Start time</dt><dd>Sep 7, 2026, 12:00 PM</dd></div><div><dt>Duration so far</dt><dd>28 min</dd></div><div><dt>ETA</dt><dd>12 min</dd></div></dl></div><div className="transcoding-job-detail-side"><span className="transcoding-hardware-availability status-available"><span className="transcoding-hardware-dot" />Available</span><span className="transcoding-detail-muted">Required: NVENC (HEVC)</span></div></div><div className="transcoding-job-detail-footer"><details className="transcoding-job-command"><summary>FFmpeg log</summary><code>ffmpeg -i Naturefilm_4K.mkv -c:v hevc_nvenc Naturefilm_4K.hevc.mkv</code></details><div className="transcoding-detail-links"><a href="#"><SquareArrowOutUpRight aria-hidden="true" />Open result</a></div></div></td></tr>
                       <tr className="transcoding-job-row status-completed"><td className="transcoding-file-cell"><span className="transcoding-status-icon status-completed"><CircleCheck aria-hidden="true" /></span><span className="transcoding-file-copy"><strong>Finished sample.mkv</strong><span className="transcoding-file-meta">Movies · Custom</span></span></td><td className="transcoding-target-cell"><strong>H.265 / HEVC</strong><span>1920×1080 · MKV</span></td><td className="transcoding-hardware-cell">CPU</td><td className="transcoding-progress-cell"><div className="transcoding-progress-static status-completed"><strong>100%</strong><span>Completed</span></div></td><td className="transcoding-actions-cell"><a href="#" className="secondary icon-only-button transcoding-job-action" aria-label="Open completed sample"><SquareArrowOutUpRight aria-hidden="true" /></a><button type="button" className="secondary icon-only-button transcoding-job-action" aria-label="Delete run for finished sample" title="Delete run history; media files are kept"><Trash2 aria-hidden="true" /></button></td></tr>
                       </tbody>
                     </table>

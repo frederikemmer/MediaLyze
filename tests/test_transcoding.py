@@ -11,6 +11,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.core.config import Settings
 from backend.app.db.base import Base
+from backend.app.models import access as _access_models  # Registers job authority tables.
 from backend.app.models.entities import (
     AudioStream,
     ConnectorItem,
@@ -23,6 +24,8 @@ from backend.app.models.entities import (
     LibraryType,
     MediaContentCategory,
     MediaFile,
+    MediaFileHistory,
+    MediaFileHistoryCaptureReason,
     ScanJob,
     ScanTriggerSource,
     ScanMode,
@@ -2176,6 +2179,48 @@ def test_transcode_job_listing_includes_source_video_metadata(monkeypatch, tmp_p
     assert len(page.items) == 1
     assert page.items[0].source_video_codec == "hevc"
     assert page.items[0].source_dynamic_range == "HDR10"
+
+
+@pytest.mark.parametrize("legacy_job", [False, True])
+def test_transcode_history_preserves_original_codec_and_sdr_after_replacement(monkeypatch, tmp_path, legacy_job):
+    factory = _session_factory()
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
+    with factory() as db:
+        media_file = _media_file(db, tmp_path)
+        media_file.primary_video_codec = "h264"
+        media_file.primary_video_hdr_type = None
+        primary = min(media_file.video_streams, key=lambda stream: stream.stream_index)
+        primary.codec = "h264"
+        primary.color_transfer = "bt709"
+        job, _ = transcoding.queue_transcode_job(db, _settings(tmp_path), media_file, _compatibility_plan())
+        if legacy_job:
+            job.source_video_snapshot = None
+            db.add(MediaFileHistory(
+                library_id=media_file.library_id,
+                media_file_id=media_file.id,
+                relative_path=media_file.relative_path,
+                filename=media_file.filename,
+                captured_at=job.created_at - timedelta(seconds=1),
+                capture_reason=MediaFileHistoryCaptureReason.scan_analysis,
+                snapshot_hash="original",
+                snapshot={
+                    "size_bytes": media_file.size_bytes,
+                    "mtime": media_file.mtime,
+                    "video_codec": "h264",
+                    "hdr_type": None,
+                    "video_streams": [{"stream_index": 0, "codec": "h264", "color_transfer": "bt709"}],
+                },
+            ))
+        job.status = JobStatus.completed
+        job.output_mode = "replace_original"
+        job.result_file_id = media_file.id
+        media_file.primary_video_codec = "hevc"
+        media_file.size_bytes -= 1
+        db.commit()
+
+        page = transcoding.list_transcode_jobs(db, status=JobStatus.completed)
+        assert page.items[0].source_video_codec == "h264"
+        assert page.items[0].source_dynamic_range == "SDR"
 
 
 def test_transcode_listing_does_not_decode_unrelated_source_probe_json(monkeypatch, tmp_path) -> None:

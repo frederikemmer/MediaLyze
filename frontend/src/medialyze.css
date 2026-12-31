@@ -2494,14 +2494,14 @@ button.media-header-account-menu-item {
   max-width: 56rem;
 }
 
-.library-layout-panel-analyzed-files .panel-header .data-table-search-layout,
-.library-layout-panel-analyzed-files .metadata-search-fields {
+.library-layout-panel-analyzed-files .panel-header .data-table-search-layout {
   --search-control-width: 56rem;
+  flex: 1 1 30rem;
   width: min(100%, var(--search-control-width));
 }
 
-.library-layout-panel-analyzed-files .panel-header .data-table-search-layout {
-  flex: 1 1 30rem;
+.library-layout-panel-analyzed-files .metadata-search-fields {
+  width: min(100%, var(--metadata-search-width, 56rem));
 }
 
 .library-layout-panel-analyzed-files .panel-header .data-table-search-layout .search-filter-picker-button,

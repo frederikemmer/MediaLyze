@@ -4292,6 +4292,7 @@ def queue_remote_transcode_job(
     from backend.app.services.transcoding import (
         _group_for_source,
         _source_paths,
+        transcode_source_video_snapshot,
         validate_transcode_plan,
     )
 
@@ -4366,6 +4367,7 @@ def queue_remote_transcode_job(
         source_path_snapshot=str(paths.source),
         source_size_snapshot=source_stat.st_size,
         source_mtime_snapshot=source_stat.st_mtime,
+        source_video_snapshot=transcode_source_video_snapshot(media_file),
         output_path_snapshot=str(output_path),
         output_relative_path=output_relative_path,
         output_mode=validation.output_mode,

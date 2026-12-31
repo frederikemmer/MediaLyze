@@ -101,6 +101,10 @@ You will have to create an Owner after the update (not on desktop installs).
 
 [@Rahul-cs50](https://github.com/Rahul-cs50) made their first contribution in [#198](https://github.com/frederikemmer/MediaLyze/pull/198) and also contributed [#200](https://github.com/frederikemmer/MediaLyze/pull/200).
 
+- Align additional search fields in the Analyzed files panel with the file and path search.
+- Accept dotted H.264 and H.265 codec aliases and ordered resolution filters such as `<4k` in Analyzed files.
+- Preserve the original video codec in transcoding history after replacing a file, and show SDR when supported by the source color metadata.
+
 ## v0.19.2
 
 This patch release expands video and subtitle recognition, improves metadata parsing, and resolves several dashboard, library, and file comparison issues.

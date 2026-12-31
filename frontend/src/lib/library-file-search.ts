@@ -364,3 +364,20 @@ export function validateLibraryFileSearchField(
   }
   return `libraryDetail.searchFields.validation.${field}`;
 }
+
+export function syncMetadataSearchWidth(headerSearch: HTMLDivElement | null) {
+  const panel = headerSearch?.closest<HTMLElement>(".library-layout-panel-analyzed-files");
+  if (!headerSearch || !panel) return;
+
+  const setWidth = (width: number) => panel.style.setProperty("--metadata-search-width", `${width}px`);
+  setWidth(headerSearch.clientWidth);
+  const observer = typeof ResizeObserver === "undefined"
+    ? undefined
+    : new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+  observer?.observe(headerSearch);
+
+  return () => {
+    observer?.disconnect();
+    panel.style.removeProperty("--metadata-search-width");
+  };
+}
