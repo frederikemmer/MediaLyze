@@ -2329,6 +2329,9 @@ def test_automatic_selection_prefers_nvenc_and_respects_explicit_encoder():
     capabilities = _selection_capabilities()
     plan = TranscodePlan(container="mkv", video_streams=[TranscodeStreamPlan(stream_index=0, action="encode", codec="h264")])
     assert transcoding._automatic_plan_device(plan, capabilities, source_codecs={}) == "nvidia"
+    assert transcoding._automatic_plan_device(
+        plan, capabilities, source_codecs={}, device_load={"device:nvidia": 1},
+    ) == "intel"
     plan.video_streams[0].encoder = "h264_qsv"
     assert transcoding._automatic_plan_device(plan, capabilities, source_codecs={}) == "intel"
 
@@ -2349,6 +2352,35 @@ def test_automatic_selection_uses_matching_benchmark_not_other_codec():
 
     matrix.capability_fingerprint = "outdated-environment"
     assert transcoding._automatic_plan_device(plan, capabilities, source_codecs={0: "hevc"}, matrix=matrix) == "nvidia"
+
+
+def test_gpu_capacity_shares_render_node_and_uses_codec_override(monkeypatch, tmp_path):
+    from backend.app.schemas.app_settings import TranscodingSettingsRead
+    from backend.app.schemas.transcoding import TranscodeCapabilityMatrixRead
+    from backend.app.services import transcode_matrix
+
+    capabilities = _selection_capabilities()
+    intel = next(device for device in capabilities.devices if device.id == "intel")
+    intel.render_node = "/dev/dri/renderD128"
+    capabilities.devices.append(intel.model_copy(update={"id": "vaapi", "backend": "vaapi"}))
+    group_id = "render:/dev/dri/renderD128"
+    matrix = TranscodeCapabilityMatrixRead(
+        status="completed", capability_fingerprint=transcode_matrix.transcode_capability_fingerprint(capabilities),
+        matrices=[dict(device_id=group_id, device_name="Intel", backend="qsv + vaapi", tested_at=utc_now(), cells=[
+            dict(decode_codec="hevc", encode_codec="h264", status="hardware", encoder="h264_qsv", max_parallel_jobs=3),
+        ])],
+    )
+    monkeypatch.setattr(transcode_matrix, "load_transcode_matrix", lambda _: matrix)
+    plan = TranscodePlan(container="mkv", video_streams=[
+        TranscodeStreamPlan(stream_index=0, action="encode", codec="h264", encoder="h264_qsv"),
+    ])
+    preferences = TranscodingSettingsRead()
+    args = (_settings(tmp_path), preferences, capabilities)
+    assert transcode_matrix.gpu_job_capacity(*args, "intel", plan, {0: "hevc"}) == (group_id, 3)
+    preferences.gpu_parallel_overrides = {group_id: {"hevc:h264": 5}}
+    plan.video_streams[0].encoder = "h264_vaapi"
+    assert transcode_matrix.gpu_job_capacity(*args, "vaapi", plan, {0: "hevc"}) == (group_id, 5)
+    assert transcode_matrix.gpu_job_capacity(*args, "vaapi", plan, {0: "vp9"}) == (group_id, 1)
 
 
 @pytest.mark.parametrize("explicit_device, expected_valid", [(None, True), ("intel", False)])

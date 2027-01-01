@@ -104,8 +104,10 @@ from backend.app.services.telemetry import (
     send_initial_telemetry_snapshot,
     send_update_telemetry_snapshot,
 )
+from backend.app.services.transcode_matrix import GPU_SLOT_BUDGET, gpu_job_capacity, load_transcode_matrix
 from backend.app.services.transcoding import (
     cancel_transcode_job,
+    get_transcode_capabilities,
     execute_transcode_job,
     queue_transcode_job,
     reconcile_transcode_variants,
@@ -210,9 +212,7 @@ class ScanRuntimeManager:
         self.transcode_executor: ThreadPoolExecutor | None = None
         self.transcode_executor_max_workers = 0
         self.transcode_cpu_parallel_jobs = 1
-        self.transcode_gpu_parallel_jobs_per_device = 1
         self.transcode_cpu_slots = BoundedSemaphore(1)
-        self.transcode_gpu_slots: dict[str, BoundedSemaphore] = {}
         self.transcode_capacity_signature: tuple[object, ...] | None = None
         self.discovery_responder: DiscoveryResponder | None = None
         self.federation_protocol_server = None
@@ -332,13 +332,17 @@ class ScanRuntimeManager:
             persisted = get_app_settings(db, self.settings)
             next_workers = max(1, persisted.scan_performance.parallel_scan_jobs)
             capacity = transcode_capacity(self.settings, persisted)
-            next_transcode_workers = max(
-                1,
-                int(capacity["cpu_parallel_jobs"])
-                + persisted.transcoding.gpu_parallel_jobs_per_device
-                if persisted.transcoding.execution_mode != "cpu_only"
-                else int(capacity["cpu_parallel_jobs"]),
-            )
+            gpu_workers = 0
+            if persisted.transcoding.execution_mode != "cpu_only":
+                matrix = load_transcode_matrix(self.settings)
+                overrides = persisted.transcoding.gpu_parallel_overrides
+                fallback = persisted.transcoding.gpu_parallel_jobs_per_device
+                gpu_workers = sum(
+                    max([fallback, *(cell.max_parallel_jobs or 1 for cell in group.cells),
+                         *overrides.get(group.device_id, {}).values()])
+                    for group in matrix.matrices
+                ) or fallback
+            next_transcode_workers = int(capacity["cpu_parallel_jobs"]) + gpu_workers
             next_transcode_capacity_signature = (
                 int(capacity["cpu_threads"]),
                 int(capacity["cpu_threads_per_job"]),
@@ -363,10 +367,8 @@ class ScanRuntimeManager:
                 self.executor_max_workers = next_workers
             self.transcode_executor_max_workers = next_transcode_workers
             self.transcode_cpu_parallel_jobs = int(capacity["cpu_parallel_jobs"])
-            self.transcode_gpu_parallel_jobs_per_device = persisted.transcoding.gpu_parallel_jobs_per_device
             self.transcode_capacity_signature = next_transcode_capacity_signature
             self.transcode_cpu_slots = BoundedSemaphore(self.transcode_cpu_parallel_jobs)
-            self.transcode_gpu_slots = {}
             if self.transcode_executor is not None and transcode_workers_changed:
                 previous_transcode_executor = self.transcode_executor
                 self.transcode_executor = self._build_transcode_executor(next_transcode_workers)
@@ -968,6 +970,7 @@ class ScanRuntimeManager:
         local_resource_type = None
         local_resource_device_id = None
         local_resource_capacity = None
+        resource_slots = 1
         remote = False
         try:
             db = SessionLocal()
@@ -994,19 +997,17 @@ class ScanRuntimeManager:
                 if remote:
                     slot = None
                 elif has_hardware_video:
-                    # Automatic device selection is resolved and persisted by
-                    # validation.  Create a slot lazily for the selected
-                    # backend/device so AMD, Intel, NVIDIA, and Apple jobs do
-                    # not accidentally share a hard-coded CUDA slot.
                     device_id = queued_job.device_id or f"backend:{queued_job.hardware_backend or 'automatic'}"
-                    with self.lock:
-                        slot = self.transcode_gpu_slots.get(device_id)
-                        if slot is None:
-                            slot = BoundedSemaphore(self.transcode_gpu_parallel_jobs_per_device)
-                            self.transcode_gpu_slots[device_id] = slot
+                    source = db.get(MediaFile, queued_job.source_file_id) if queued_job.source_file_id else None
+                    local_resource_device_id, limit = gpu_job_capacity(
+                        self.settings, get_app_settings(db, self.settings).transcoding,
+                        get_transcode_capabilities(self.settings), device_id,
+                        TranscodePlan.model_validate(plan_payload),
+                        {stream.stream_index: stream.codec for stream in source.video_streams} if source else {},
+                    )
                     local_resource_type = "gpu"
-                    local_resource_device_id = device_id
-                    local_resource_capacity = self.transcode_gpu_parallel_jobs_per_device
+                    local_resource_capacity = GPU_SLOT_BUDGET
+                    resource_slots = GPU_SLOT_BUDGET // limit
                 else:
                     slot = self.transcode_cpu_slots
                     local_resource_type = "cpu"
@@ -1028,6 +1029,7 @@ class ScanRuntimeManager:
                             device_id=str(local_resource_device_id),
                             capacity=max(1, int(local_resource_capacity or 1)),
                             job_id=job_id,
+                            slots=resource_slots,
                             lease_seconds=3600,
                         )
                         reservation_db.commit()

@@ -260,6 +260,7 @@ export function TranscodingSettingsPanel({
     partialMessage: t("notifications.actions.transcoding.settingsPartiallySaved", { defaultValue: "Some transcoding settings could not be saved." }),
   });
   const currentSettings = settings.transcoding ?? DEFAULT_TRANSCODING_SETTINGS;
+  const [openOverrideMatrices, setOpenOverrideMatrices] = useState<Record<string, boolean>>({});
   const [draft, setDraft] = useState<TranscodingSettings>(() => cloneTranscodingSettings(currentSettings));
   const [capabilities, setCapabilities] = useState<TranscodeCapabilities | null>(null);
   const [matrix, setMatrix] = useState<TranscodeCapabilityMatrix | null>(null);
@@ -619,6 +620,57 @@ export function TranscodingSettingsPanel({
                     </tbody>
                   </table>
                     </div>
+                    {!memberInstallationId && deviceMatrix.cells.some((cell) => cell.status === "hardware") ? (
+                      <details onToggle={(event) => {
+                        const open = event.currentTarget.open;
+                        setOpenOverrideMatrices((current) => ({ ...current, [matrixEntryKey]: open }));
+                      }}>
+                        <summary>{t("transcoding.matrixParallelOverrides")}</summary>
+                        {openOverrideMatrices[matrixEntryKey] ? <div className="transcode-matrix-scroll" tabIndex={0}>
+                          <table className="transcode-matrix-table">
+                            <thead>
+                              <tr>
+                                <th scope="col">{t("transcoding.matrixDecodeAxis")} → {t("transcoding.matrixEncodeAxis")}</th>
+                                {deviceMatrix.encode_codecs.map((codec) => <th scope="col" key={codec}>{formatCodecLabel(codec, "video")}</th>)}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {deviceMatrix.decode_codecs.map((decode) => (
+                                <tr key={decode}>
+                                  <th scope="row">{formatCodecLabel(decode, "video")}</th>
+                                  {deviceMatrix.encode_codecs.map((encode) => {
+                                    const cell = cellFor(deviceMatrix.cells, decode, encode);
+                                    const direction = `${decode}:${encode}`;
+                                    const overrides = draft.gpu_parallel_overrides ?? {};
+                                    const groupOverrides = overrides[deviceMatrix.device_id] ?? {};
+                                    return (
+                                      <td key={encode}>
+                                        {cell?.status === "hardware" ? (
+                                          <select
+                                            aria-label={`${deviceMatrix.device_name}: ${formatCodecLabel(decode, "video")} → ${formatCodecLabel(encode, "video")}`}
+                                            value={groupOverrides[direction] ?? ""}
+                                            disabled={!appSettingsLoaded || saving}
+                                            onChange={(event) => {
+                                              const next = { ...groupOverrides };
+                                              if (event.target.value) next[direction] = Number(event.target.value);
+                                              else delete next[direction];
+                                              updateDraft("gpu_parallel_overrides", { ...overrides, [deviceMatrix.device_id]: next });
+                                            }}
+                                          >
+                                            <option value="">{t("transcoding.auto")}{cell.max_parallel_jobs ? ` (${cell.max_parallel_jobs})` : ""}</option>
+                                            {Array.from({ length: 20 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
+                                          </select>
+                                        ) : "—"}
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div> : null}
+                      </details>
+                    ) : null}
                   </details>
                 );
               })}

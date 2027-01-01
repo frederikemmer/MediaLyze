@@ -642,13 +642,11 @@ function HardwareLoadStrip({
   activeJobs,
   capabilities,
   cpuCapacity,
-  gpuCapacity,
   t,
 }: {
   activeJobs: TranscodeJob[];
   capabilities: TranscodeCapabilities | null;
   cpuCapacity: number | null;
-  gpuCapacity: number;
   t: (key: string, options?: Record<string, unknown>) => string;
 }) {
   const runningJobs = activeJobs.filter((job) => job.status === "running");
@@ -666,7 +664,7 @@ function HardwareLoadStrip({
       shortLabel: device.backend.toUpperCase(),
       detail: device.backend.toUpperCase(),
       active: hardwareJobs.filter((job) => job.device_id === device.id).length,
-      capacity: gpuCapacity,
+      capacity: null,
       status: device.status === "available" ? "available" : device.status === "not_detected" ? "unknown" : "unavailable",
       icon: HardDrive,
       device,
@@ -684,7 +682,7 @@ function HardwareLoadStrip({
       shortLabel: job.hardware_backend?.toUpperCase() ?? "HW",
       detail: t("transcoding.center.detectedRuntimePath"),
       active,
-      capacity: gpuCapacity,
+      capacity: null,
       status: job.device_id && deviceById.get(job.device_id)?.status === "unavailable" ? "unavailable" : "unknown",
       icon: HardDrive,
       device: job.device_id ? deviceById.get(job.device_id) ?? null : null,
@@ -870,7 +868,6 @@ export function TranscodingPage() {
 
   const cpuParallelJobs = appSettings.transcoding?.cpu_parallel_jobs;
   const cpuCapacity = typeof cpuParallelJobs === "number" ? cpuParallelJobs : null;
-  const gpuCapacity = appSettings.transcoding?.gpu_parallel_jobs_per_device ?? 1;
   function resetFilters() {
     setSearch("");
     setStatusFilter("all");
@@ -1095,7 +1092,7 @@ export function TranscodingPage() {
                 <h2>{t("transcoding.center.title")}</h2>
               </div>
             </div>
-            <HardwareLoadStrip activeJobs={activeJobs} capabilities={capabilities} cpuCapacity={cpuCapacity} gpuCapacity={gpuCapacity} t={t} />
+            <HardwareLoadStrip activeJobs={activeJobs} capabilities={capabilities} cpuCapacity={cpuCapacity} t={t} />
           </div>
           <div className="transcoding-center-tabs library-history-range-toggle" role="tablist" aria-label={t("transcoding.center.tabsAria")}>
             <SlidingTogglePill activeKey={tab} className="nav-active-pill library-history-range-pill" />

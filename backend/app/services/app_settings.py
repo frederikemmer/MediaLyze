@@ -250,6 +250,7 @@ def _deserialize_transcoding_settings(payload: Any) -> TranscodingSettingsRead:
         execution_mode=candidate.get("execution_mode", defaults.execution_mode),
         cpu_budget_percent=int(candidate.get("cpu_budget_percent", defaults.cpu_budget_percent)),
         cpu_parallel_jobs=raw_cpu_jobs,
+        gpu_parallel_overrides=candidate.get("gpu_parallel_overrides", {}),
         gpu_parallel_jobs_per_device=int(
             candidate.get("gpu_parallel_jobs_per_device", defaults.gpu_parallel_jobs_per_device)
         ),

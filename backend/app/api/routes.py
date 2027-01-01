@@ -3163,9 +3163,12 @@ def transcoding_capability_matrix_test_progress() -> TranscodeMatrixTestProgress
 @router.post("/transcoding/capability-matrix/test", response_model=TranscodeCapabilityMatrixRead)
 def transcoding_capability_matrix_test(
     settings: Settings = Depends(get_app_settings),
+    runtime: ScanRuntimeManager = Depends(get_scan_runtime),
 ) -> TranscodeCapabilityMatrixRead:
     try:
-        return run_transcode_matrix_test(settings)
+        matrix = run_transcode_matrix_test(settings)
+        runtime.refresh_worker_settings()
+        return matrix
     except TranscodeMatrixBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

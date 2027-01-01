@@ -40,7 +40,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
-from sqlalchemy import or_, func, select
+from sqlalchemy import or_, func, select, update
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import Settings
@@ -71,6 +71,8 @@ from backend.app.schemas.transcoding import (
     TranscodePlan,
 )
 from backend.app.services.transcode_matrix import (
+    GPU_SLOT_BUDGET,
+    gpu_job_capacity,
     load_transcode_matrix,
     transcode_matrix_test_progress,
 )
@@ -2670,17 +2672,18 @@ def run_remote_attempt(
         )
         if not validation.valid:
             raise FederationError("; ".join(validation.errors) or "Target-side plan validation failed", status_code=422)
+        resource_slots = 1
         if validation.hardware_backend:
-            device_id = validation.device_id or f"backend:{validation.hardware_backend}"
-            capacity = int(
-                getattr(
-                    __import__("backend.app.services.app_settings", fromlist=["get_app_settings"])
-                    .get_app_settings(db, settings)
-                    .transcoding,
-                    "gpu_parallel_jobs_per_device",
-                    1,
-                )
+            from backend.app.services.app_settings import get_app_settings
+
+            device_id, limit = gpu_job_capacity(
+                settings, get_app_settings(db, settings).transcoding, capabilities,
+                validation.device_id or f"backend:{validation.hardware_backend}",
+                validation.normalized_plan,
+                {stream.stream_index: stream.codec for stream in media_file.video_streams},
             )
+            capacity = GPU_SLOT_BUDGET
+            resource_slots = GPU_SLOT_BUDGET // limit
             resource_type = "gpu"
         else:
             capacity = int(transcode_capacity(settings)["cpu_parallel_jobs"])
@@ -2712,6 +2715,7 @@ def run_remote_attempt(
                     device_id=device_id,
                     capacity=max(1, capacity),
                     attempt_id=attempt.id,
+                    slots=resource_slots,
                     lease_seconds=60,
                 )
                 db.commit()
@@ -4078,17 +4082,17 @@ def reserve_resource(
     if capacity < 1 or slots < 1 or slots > capacity:
         raise FederationError("Invalid federation resource reservation")
     expire_resource_reservations(db)
-    used = int(
-        db.scalar(
-            select(func.coalesce(func.sum(TranscodeResourceReservation.slots), 0)).where(
-                TranscodeResourceReservation.status == "active",
-                TranscodeResourceReservation.owner_installation_id == owner_installation_id,
-                TranscodeResourceReservation.resource_type == resource_type,
-                TranscodeResourceReservation.device_id == device_id,
-            )
-        )
-        or 0
+    active = (
+        TranscodeResourceReservation.status == "active",
+        TranscodeResourceReservation.owner_installation_id == owner_installation_id,
+        TranscodeResourceReservation.resource_type == resource_type,
+        TranscodeResourceReservation.device_id == device_id,
     )
+    # Acquire SQLite's write lock before checking capacity and inserting a lease.
+    db.execute(update(TranscodeResourceReservation).where(*active).values(
+        slots=TranscodeResourceReservation.slots,
+    ).execution_options(synchronize_session=False))
+    used = int(db.scalar(select(func.sum(TranscodeResourceReservation.slots)).where(*active)) or 0)
     if used + slots > capacity:
         raise FederationError("Requested federation resource is currently busy", status_code=409)
     reservation = TranscodeResourceReservation(

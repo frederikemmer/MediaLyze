@@ -683,6 +683,18 @@ describe("TranscodingSettingsPanel", () => {
     expect(tooltip).toHaveTextContent("Run 1: 0.250 s");
     expect(tooltip).toHaveTextContent("4 sessions");
     expect(tooltip).toHaveTextContent("+12.0 %");
+
+    const overrides = within(matrix.closest("details") as HTMLElement).getByText("Parallel job overrides");
+    fireEvent.click(overrides);
+    const limit = await screen.findByRole("combobox", { name: /H\.265 \/ HEVC → AV1/ });
+    expect(limit).toHaveValue("");
+    expect(within(limit).getByRole("option", { name: "Automatic (3)" })).toBeInTheDocument();
+    fireEvent.change(limit, { target: { value: "5" } });
+    await waitFor(() => expect(api.updateAppSettings).toHaveBeenCalledWith({
+      transcoding: expect.objectContaining({
+        gpu_parallel_overrides: { [completedMatrix.matrices[0].device_id]: { "hevc:av1": 5 } },
+      }),
+    }));
   });
 
   it("updates the hardware-test percentage while the local matrix call is still running", async () => {

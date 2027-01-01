@@ -4,6 +4,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
+from math import lcm
 from pathlib import Path
 from statistics import median
 import subprocess
@@ -12,6 +13,7 @@ from threading import Lock
 from time import perf_counter
 
 from backend.app.core.config import Settings
+from backend.app.schemas.app_settings import TranscodingSettingsRead
 from backend.app.schemas.transcoding import (
     TranscodeCapabilitiesRead,
     TranscodeCapabilityMatrixRead,
@@ -23,8 +25,11 @@ from backend.app.schemas.transcoding import (
     TranscodeMatrixBenchmarkRunRead,
     TranscodeMatrixCellRead,
     TranscodeMatrixTestProgressRead,
+    TranscodePlan,
 )
 from backend.app.services.transcoding import (
+    _canonical_transcode_codec,
+    _encoder_codec,
     _encoder_quality_spec,
     _hardware_backend,
     _hardware_device_arguments,
@@ -606,6 +611,42 @@ def _codec_axes(capabilities: TranscodeCapabilitiesRead) -> tuple[list[str], lis
 
 def _device_group_key(device: TranscodeHardwareDevice) -> str:
     return f"render:{device.render_node}" if device.render_node else f"device:{device.id}"
+
+
+# Proportional reservations share one budget across codecs and driver APIs.
+GPU_SLOT_BUDGET = lcm(*range(1, MAX_PARALLEL_PROBE_JOBS + 1))
+
+
+def gpu_job_capacity(
+    settings: Settings,
+    preferences: TranscodingSettingsRead,
+    capabilities: TranscodeCapabilitiesRead,
+    device_id: str,
+    plan: TranscodePlan,
+    source_codecs: dict[int, str | None],
+) -> tuple[str, int]:
+    device = next((item for item in capabilities.devices if item.id == device_id), None)
+    group_id = _device_group_key(device) if device else f"device:{device_id}"
+    matrix = load_transcode_matrix(settings)
+    cells = {}
+    if matrix.status == "completed" and matrix.capability_fingerprint == transcode_capability_fingerprint(capabilities):
+        group = next((item for item in matrix.matrices if item.device_id == group_id), None)
+        if group:
+            cells = {(cell.decode_codec, cell.encode_codec): cell for cell in group.cells if cell.status == "hardware"}
+    overrides = preferences.gpu_parallel_overrides.get(group_id, {})
+    limits = []
+    for decision in plan.video_streams:
+        if decision.action != "encode":
+            continue
+        source = _canonical_transcode_codec(source_codecs.get(decision.stream_index))
+        target = _canonical_transcode_codec(decision.codec) or _encoder_codec(decision.encoder)
+        cell = cells.get((source, target))
+        measured = cell.max_parallel_jobs if cell and cell.encoder == decision.encoder else None
+        limits.append(
+            overrides.get(f"{source}:{target}", measured or preferences.gpu_parallel_jobs_per_device)
+            if cell else preferences.gpu_parallel_jobs_per_device
+        )
+    return group_id, min(MAX_PARALLEL_PROBE_JOBS, min(limits, default=preferences.gpu_parallel_jobs_per_device))
 
 
 def _device_group_name(devices: list[TranscodeHardwareDevice]) -> str:

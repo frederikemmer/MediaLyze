@@ -2558,6 +2558,7 @@ def _automatic_plan_device(
     *,
     source_codecs: dict[int, str | None],
     matrix: TranscodeCapabilityMatrixRead | None = None,
+    device_load: dict[str, int] | None = None,
 ) -> str | None:
     """Choose one probed device supporting every encoded video stream.
 
@@ -2565,8 +2566,9 @@ def _automatic_plan_device(
     Explicit encoders remain constraints; automatic selections remain automatic
     in the stored plan so another worker can resolve its own hardware.
     """
+    from backend.app.services.transcode_matrix import _device_group_key, transcode_capability_fingerprint
+
     if matrix is not None:
-        from backend.app.services.transcode_matrix import transcode_capability_fingerprint
 
         if matrix.status != "completed" or matrix.capability_fingerprint != transcode_capability_fingerprint(capabilities):
             matrix = None
@@ -2592,7 +2594,7 @@ def _automatic_plan_device(
             encoder = candidates[0]
             preferred = _preferred_hardware_encoders(codec or "", platform=capabilities.platform)
             preferences.append(preferred.index(encoder.name) if encoder.name in preferred else len(preferred))
-            group_id = f"render:{device.render_node}" if device.render_node else f"device:{device.id}"
+            group_id = _device_group_key(device)
             source_codec = _canonical_transcode_codec(source_codecs.get(decision.stream_index))
             measurement = next((
                 cell.parallel_benchmark
@@ -2611,8 +2613,9 @@ def _automatic_plan_device(
                 ))
         else:
             measured = len(timings) == len(decisions)
-            ranked.append(((not measured, sum(timings) if measured else 0,
-                            sum(preferences), device.id), device.id))
+            priority = ((device_load or {}).get(group_id, 0), not measured,
+                        sum(timings) if measured else 0, sum(preferences), device.id)
+            ranked.append((priority, device.id))
     return min(ranked)[1] if ranked else None
 
 
@@ -2811,13 +2814,26 @@ def validate_transcode_plan(
     device_id_override = device_id_override or plan.target_device_id
     if execution_mode == "hardware_required" and not device_id_override:
         # Import locally: the hardware-test service itself uses this module.
-        from backend.app.services.transcode_matrix import load_transcode_matrix
+        from backend.app.services.transcode_matrix import _device_group_key, load_transcode_matrix
 
+        groups = {device.id: _device_group_key(device) for device in capabilities.devices}
+        device_load: dict[str, int] = {}
+        if capabilities_override is None:
+            for device_id, count in db.execute(
+                select(TranscodeJob.device_id, func.count()).where(
+                    TranscodeJob.status.in_([JobStatus.queued, JobStatus.running]),
+                    TranscodeJob.remote_attempt_id.is_(None),
+                ).group_by(TranscodeJob.device_id)
+            ):
+                if device_id in groups:
+                    group = groups[device_id]
+                    device_load[group] = device_load.get(group, 0) + count
         matrix = load_transcode_matrix(settings)
         device_id_override = _automatic_plan_device(
             plan, capabilities,
             source_codecs={item.stream_index: item.codec for item in media_file.video_streams},
             matrix=matrix,
+            device_load=device_load,
         )
     plan, encoder_errors = resolve_transcode_plan_encoders(
         plan,
@@ -3387,6 +3403,7 @@ def queue_transcode_job(
         media_file,
         plan,
         output_path_override=temporary_path,
+        device_id_override=validation.device_id,
         output_subfolder=output_subfolder,
     )
     if not actual_validation.valid:

@@ -1732,7 +1732,7 @@ export function TranscodingPanel({
     if (!result?.valid || !plan) return;
     setStarting(true);
     try {
-      const nextJob = await api.startFileTranscode(file.id, releasePlan(result.normalized_plan));
+      const nextJob = await api.startFileTranscode(file.id, releasePlan(automaticEncoderPlan(plan)));
       trackExplicitJobStart({ kind: "transcode", job: nextJob });
       setJob(nextJob);
       feedback("info", "startAccepted", "The transcode was accepted.");

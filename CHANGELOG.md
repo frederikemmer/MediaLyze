@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Use measured hardware transcoding capacity per codec direction, with optional per-accelerator overrides. Automatic jobs prefer less busy GPUs and share capacity across Quick Sync and VAAPI on the same GPU.
+
 - Use matched Jellyfin compatibility metadata for transcoding release years and omit empty parentheses in generated names.
 - Resume interrupted transcoding jobs after server restarts by default, with an option to cancel them instead. Local encodes restart from the beginning.
 - Restart canceled transcoding jobs from history, individually or in bulk. Selected-job actions now use labeled icon buttons.

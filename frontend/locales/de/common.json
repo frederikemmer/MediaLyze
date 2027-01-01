@@ -2089,6 +2089,7 @@
     "matrixFailed": "Der Codec-Matrix-Test ist fehlgeschlagen.",
     "matrixNotRun": "Noch keine Daten für die Fähigkeitsmatrix. Führe den Hardwaretest aus, um die Matrix zu füllen.",
     "matrixDecodeAxis": "Decoding",
+    "matrixParallelOverrides": "Parallele Jobs manuell einstellen",
     "matrixEncodeAxis": "Encoding",
     "matrixLegend": "Legende der Fähigkeitsmatrix",
     "matrixHardwareCell": "HW · {{count}}×",
