@@ -20,6 +20,7 @@ from typing import Callable
 from uuid import uuid4
 
 from sqlalchemy import delete, func, or_, select, update, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import Settings, get_settings
@@ -3781,7 +3782,13 @@ def execute_transcode_job(
                     report.clear()
                     now = monotonic()
                     if last_commit is None or now - last_commit >= 2 or value == "end":
-                        db.commit()
+                        try:
+                            db.commit()
+                        except OperationalError as exc:
+                            if "database is locked" not in str(exc.orig).lower():
+                                raise
+                            db.rollback()
+                            logger.debug("Skipped a locked progress update for transcode job %s", job_id)
                         last_commit = now
             return_code = process.wait()
             stderr = read_diagnostics()

@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Keep transcodes running through temporary SQLite locks on progress updates and retry locked queue admissions.
 - The local development launcher finds compatible Python installations outside the default PATH, can provision Python 3.12 through uv, and selects standalone Node on macOS for native frontend dependencies.
 - Rename accelerators inline in the transcoding performance matrix and restore their detected names using borderless icon buttons.
 - Apply GPU concurrency changes to waiting transcodes and label hardware totals as running jobs.

@@ -1928,15 +1928,19 @@ def test_transcode_speed_history_retains_whole_run_with_bounded_samples(monkeypa
     assert all(later[0] - earlier[0] >= 10 for earlier, later in zip(history[:-2], history[1:-1]))
 
 
-@pytest.mark.parametrize("failure", [None, "output_growth", "progress_flush"])
+@pytest.mark.parametrize("failure", [None, "output_growth", "progress_flush", "progress_locked"])
 def test_execution_preserves_source(monkeypatch, tmp_path, failure) -> None:
     import backend.app.models.access  # Register the job authority table for isolated test runs.
 
     factory = _session_factory()
-    if failure == "progress_flush":
+    if failure in {"progress_flush", "progress_locked"}:
         @event.listens_for(factory, "after_flush")
         def fail_progress_flush(session, _flush_context):
             if any(isinstance(job, TranscodeJob) and job.progress_percent == 50 for job in session.dirty):
+                if failure == "progress_locked":
+                    import sqlite3
+
+                    raise transcoding.OperationalError(None, None, sqlite3.OperationalError("database is locked"))
                 raise RuntimeError("Unable to save progress")
 
     monkeypatch.setattr(transcoding, "SessionLocal", factory)
@@ -1953,10 +1957,13 @@ def test_execution_preserves_source(monkeypatch, tmp_path, failure) -> None:
                 if line == "progress=continue\n":
                     with factory() as progress_db:
                         running = progress_db.get(TranscodeJob, job_id)
-                        assert running.progress_percent == 50
-                        assert running.processed_seconds == 60
-                        assert running.speed is not None
-                        assert running.eta_seconds is not None
+                        if failure == "progress_locked":
+                            assert running.progress_percent == 0
+                        else:
+                            assert running.progress_percent == 50
+                            assert running.processed_seconds == 60
+                            assert running.speed is not None
+                            assert running.eta_seconds is not None
 
         def read(self, _size=-1):
             text, self.text = self.text, ""
@@ -2003,7 +2010,7 @@ def test_execution_preserves_source(monkeypatch, tmp_path, failure) -> None:
         completed = db.get(TranscodeJob, job_id)
         variant = db.scalar(select(TranscodeVariant).where(TranscodeVariant.job_id == job_id))
         assert completed is not None
-        if failure:
+        if failure in {"output_growth", "progress_flush"}:
             assert completed.status == JobStatus.failed
             expected_error = "Unable to save progress" if failure == "progress_flush" else "exceeded the source size"
             assert expected_error in completed.error
@@ -2017,7 +2024,8 @@ def test_execution_preserves_source(monkeypatch, tmp_path, failure) -> None:
         assert completed.result_size_bytes == len(b"transcoded-result")
         history_job = transcoding.list_transcode_jobs(db).items[0]
         assert history_job.source_size_snapshot == len(source_before)
-        assert history_job.speed_history and history_job.speed_history[0][1] > 0
+        if failure != "progress_locked":
+            assert history_job.speed_history and history_job.speed_history[0][1] > 0
         assert history_job.result_size_bytes == completed.result_size_bytes
         assert variant is not None
         assert variant.analysis_status == "awaiting_analysis"
@@ -2390,7 +2398,8 @@ def test_gpu_capacity_shares_render_node_and_uses_codec_override(monkeypatch, tm
     assert transcode_matrix.gpu_job_limit(preferences, group, directions) == 1
 
 
-def test_waiting_gpu_job_uses_changed_limit_on_next_reservation(monkeypatch, tmp_path):
+@pytest.mark.parametrize("locked", [False, True])
+def test_waiting_gpu_job_uses_changed_limit_on_next_reservation(monkeypatch, tmp_path, locked):
     from backend.app.schemas.app_settings import AppSettingsUpdate
     from backend.app.services import runtime as runtime_module
     from backend.app.services.app_settings import update_app_settings
@@ -2423,6 +2432,10 @@ def test_waiting_gpu_job_uses_changed_limit_on_next_reservation(monkeypatch, tmp
     def reserve(_db, *, slots, **_kwargs):
         requested.append(slots)
         if len(requested) == 1:
+            if locked:
+                import sqlite3
+
+                raise runtime_module.OperationalError(None, None, sqlite3.OperationalError("database is locked"))
             raise runtime_module.FederationError("Busy", status_code=409)
         runtime.transcode_shutting_down = True
         raise runtime_module.FederationError("Busy", status_code=409)

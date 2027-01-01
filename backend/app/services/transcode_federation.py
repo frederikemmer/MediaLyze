@@ -4098,12 +4098,15 @@ def reserve_resource(
         TranscodeResourceReservation.resource_type == resource_type,
         TranscodeResourceReservation.device_id == device_id,
     )
-    # Acquire SQLite's write lock before checking capacity and inserting a lease.
+    used_slots = select(func.coalesce(func.sum(TranscodeResourceReservation.slots), 0)).where(*active)
+    # A full device is the usual result while polling. Avoid taking a write
+    # lock just to reject it, then repeat the check under the lock before insert.
+    if db.scalar(used_slots) + slots > capacity:
+        raise FederationError("Requested federation resource is currently busy", status_code=409)
     db.execute(update(TranscodeResourceReservation).where(*active).values(
         slots=TranscodeResourceReservation.slots,
     ).execution_options(synchronize_session=False))
-    used = int(db.scalar(select(func.sum(TranscodeResourceReservation.slots)).where(*active)) or 0)
-    if used + slots > capacity:
+    if db.scalar(used_slots) + slots > capacity:
         raise FederationError("Requested federation resource is currently busy", status_code=409)
     reservation = TranscodeResourceReservation(
         job_id=job_id,

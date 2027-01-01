@@ -1018,6 +1018,8 @@ class ScanRuntimeManager:
                 while local_reservation is None and not self.transcode_shutting_down:
                     reservation_db = SessionLocal()
                     try:
+                        if reservation_db.scalar(select(TranscodeJob.status).where(TranscodeJob.id == job_id)) != JobStatus.queued:
+                            return
                         if local_resource_type == "gpu":
                             limit = gpu_job_limit(
                                 get_app_settings(reservation_db, self.settings).transcoding,
@@ -1025,7 +1027,7 @@ class ScanRuntimeManager:
                             )
                             resource_slots = GPU_SLOT_BUDGET // limit
                         owner_id = get_federation_state(reservation_db, self.settings)["installation_id"]
-                        local_reservation = reserve_resource(
+                        reservation = reserve_resource(
                             reservation_db,
                             owner_installation_id=owner_id,
                             resource_type=str(local_resource_type),
@@ -1036,9 +1038,14 @@ class ScanRuntimeManager:
                             lease_seconds=3600,
                         )
                         reservation_db.commit()
+                        local_reservation = reservation
                     except FederationError as exc:
                         reservation_db.rollback()
                         if exc.status_code != 409:
+                            raise
+                    except OperationalError as exc:
+                        reservation_db.rollback()
+                        if not _is_sqlite_database_locked(exc):
                             raise
                     finally:
                         reservation_db.close()
