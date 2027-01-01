@@ -591,7 +591,7 @@ function HardwareLoadTooltip({
   const encoderNames = device?.encoder_names?.join(", ") ?? "";
   const encoderCodecs = device ? hardwareCodecList(device.encoder_codecs) : "—";
   const decoderCodecs = device ? hardwareCodecList(device.decoder_codecs) : "—";
-  const slots = item.capacity === null ? `${item.active} · ${t("transcoding.auto")}` : `${item.active}/${item.capacity}`;
+  const slots = item.capacity === null ? item.active : `${item.active}/${item.capacity}`;
   const statusClass = hardwareLoadTooltipStatusClass(item.status);
 
   return (
@@ -608,7 +608,7 @@ function HardwareLoadTooltip({
           <strong>{hardwareLoadTooltipStatus(item.status, t)}</strong>
         </div>
         <div>
-          <span>{t("transcoding.center.hardwareTooltipSlots")}</span>
+          <span>{t(item.capacity === null ? "transcoding.center.hardwareTooltipRunning" : "transcoding.center.hardwareTooltipSlots")}</span>
           <strong>{slots}</strong>
         </div>
       </div>

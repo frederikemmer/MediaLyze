@@ -2194,6 +2194,7 @@ export type TranscodingSettings = {
   cpu_budget_percent: number;
   cpu_parallel_jobs: "auto" | number;
   gpu_parallel_jobs_per_device: number;
+  accelerator_names?: Record<string, string>;
   gpu_parallel_overrides?: Record<string, Record<string, number>>;
   default_output_mode: "transcode_output" | "same_directory" | "replace_original";
   on_error: "continue" | "stop_queue";

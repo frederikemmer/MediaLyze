@@ -40,8 +40,24 @@ done
 
 node_usable() {
   command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 &&
-    node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 12) ? 0 : 1)' >/dev/null 2>&1
+    node -e '
+      const [major, minor] = process.versions.node.split(".").map(Number);
+      const bundledMacRuntime = process.platform === "darwin" && process.execPath.includes(".app/Contents/");
+      const supportedVersion = major > 22 || (major === 22 && minor >= 12);
+      process.exit(supportedVersion && !bundledMacRuntime ? 0 : 1);
+    ' >/dev/null 2>&1
 }
+
+# App-bundled Node may be version-compatible but unable to load native npm
+# modules under macOS library validation. Prefer an installed standalone runtime.
+if ! node_usable && [[ "$(uname -s)" == "Darwin" ]]; then
+  for node_bin_dir in /opt/homebrew/bin /usr/local/bin; do
+    if (export PATH="$node_bin_dir:$PATH"; node_usable); then
+      export PATH="$node_bin_dir:$PATH"
+      break
+    fi
+  done
+fi
 
 if ! node_usable; then
   NODE_VERSION="22.16.0"
@@ -85,18 +101,34 @@ if ! node_usable; then
   node_usable || { echo "The local Node.js installation is incomplete; remove $NODE_DIR and retry." >&2; exit 1; }
 fi
 
-if [[ ! -x "$VENV_PYTHON" ]]; then
-  if ! command -v python3 >/dev/null 2>&1; then
-    echo "Python 3.12 or newer is required. Install it and rerun this script." >&2
-    exit 1
-  fi
-  if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
-    echo "Python 3.12 or newer is required to create the virtual environment." >&2
-    exit 1
-  fi
-  echo "Creating Python virtual environment at $VENV_DIR..."
-  if ! python3 -m venv "$VENV_DIR"; then
-    echo "Could not create the virtual environment. Ensure Python's venv package is installed, then retry." >&2
+python_usable() {
+  "$1" -c 'import sys; sys.exit(sys.version_info < (3, 12))' >/dev/null 2>&1
+}
+
+find_python() {
+  local candidate
+  for candidate in python3.12 /opt/homebrew/bin/python3.12 /usr/local/bin/python3.12 \
+    python3 python3.13 python3.14 python3.15 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+    if command -v "$candidate" >/dev/null 2>&1 && python_usable "$candidate"; then
+      command -v "$candidate"
+      return
+    fi
+  done
+  return 1
+}
+
+if ! python_usable "$VENV_PYTHON"; then
+  if PYTHON_BIN="$(find_python)"; then
+    echo "Creating Python virtual environment at $VENV_DIR with $PYTHON_BIN..."
+    "$PYTHON_BIN" -m venv "$VENV_DIR" || {
+      echo "Could not create the virtual environment. Ensure Python's venv package is installed, then retry." >&2
+      exit 1
+    }
+  elif command -v uv >/dev/null 2>&1; then
+    echo "Setting up Python 3.12 and the virtual environment with uv..."
+    UV_PYTHON_INSTALL_DIR="$CONFIG_PATH/python" uv venv --allow-existing --seed --python 3.12 "$VENV_DIR"
+  else
+    echo "Python 3.12 or newer is required. Install Python 3.12 or uv, then rerun this script." >&2
     exit 1
   fi
 fi
@@ -108,9 +140,15 @@ if ! "$VENV_PYTHON" -I -c 'import importlib.metadata; importlib.metadata.version
   "$VENV_PYTHON" -m pip install -e "$ROOT_DIR[dev]"
 fi
 
-if [[ ! -f "$VITE_SCRIPT" ]]; then
+frontend_dependencies_usable() {
+  [[ -f "$VITE_SCRIPT" ]] &&
+    node -e 'require(process.argv[1])' "$ROOT_DIR/frontend/node_modules/rollup"
+}
+
+if ! frontend_dependencies_usable >/dev/null 2>&1; then
   echo "Installing frontend dependencies..."
-  npm --prefix "$ROOT_DIR/frontend" ci
+  npm --prefix "$ROOT_DIR/frontend" ci --include=optional
+  frontend_dependencies_usable
 fi
 
 source "$VENV_DIR/bin/activate"

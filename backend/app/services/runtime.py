@@ -104,7 +104,7 @@ from backend.app.services.telemetry import (
     send_initial_telemetry_snapshot,
     send_update_telemetry_snapshot,
 )
-from backend.app.services.transcode_matrix import GPU_SLOT_BUDGET, gpu_job_capacity, load_transcode_matrix
+from backend.app.services.transcode_matrix import GPU_SLOT_BUDGET, gpu_job_directions, gpu_job_limit, load_transcode_matrix
 from backend.app.services.transcoding import (
     cancel_transcode_job,
     get_transcode_capabilities,
@@ -124,7 +124,6 @@ from backend.app.services.transcode_federation import (
     federation_enabled,
     queue_remote_transcode_job,
     release_resource_reservation,
-    renew_resource_reservation,
     reserve_resource,
     run_remote_attempt,
     get_federation_state,
@@ -999,15 +998,13 @@ class ScanRuntimeManager:
                 elif has_hardware_video:
                     device_id = queued_job.device_id or f"backend:{queued_job.hardware_backend or 'automatic'}"
                     source = db.get(MediaFile, queued_job.source_file_id) if queued_job.source_file_id else None
-                    local_resource_device_id, limit = gpu_job_capacity(
-                        self.settings, get_app_settings(db, self.settings).transcoding,
-                        get_transcode_capabilities(self.settings), device_id,
+                    local_resource_device_id, gpu_directions = gpu_job_directions(
+                        self.settings, get_transcode_capabilities(self.settings), device_id,
                         TranscodePlan.model_validate(plan_payload),
                         {stream.stream_index: stream.codec for stream in source.video_streams} if source else {},
                     )
                     local_resource_type = "gpu"
                     local_resource_capacity = GPU_SLOT_BUDGET
-                    resource_slots = GPU_SLOT_BUDGET // limit
                 else:
                     slot = self.transcode_cpu_slots
                     local_resource_type = "cpu"
@@ -1021,6 +1018,12 @@ class ScanRuntimeManager:
                 while local_reservation is None and not self.transcode_shutting_down:
                     reservation_db = SessionLocal()
                     try:
+                        if local_resource_type == "gpu":
+                            limit = gpu_job_limit(
+                                get_app_settings(reservation_db, self.settings).transcoding,
+                                local_resource_device_id, gpu_directions,
+                            )
+                            resource_slots = GPU_SLOT_BUDGET // limit
                         owner_id = get_federation_state(reservation_db, self.settings)["installation_id"]
                         local_reservation = reserve_resource(
                             reservation_db,

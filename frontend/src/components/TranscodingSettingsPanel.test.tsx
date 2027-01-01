@@ -688,12 +688,39 @@ describe("TranscodingSettingsPanel", () => {
     fireEvent.click(overrides);
     const limit = await screen.findByRole("combobox", { name: /H\.265 \/ HEVC → AV1/ });
     expect(limit).toHaveValue("");
-    expect(within(limit).getByRole("option", { name: "Automatic (3)" })).toBeInTheDocument();
+    expect(within(limit).getByRole("option", { name: "Auto" })).toBeInTheDocument();
+    expect(limit).toHaveAttribute("title", "Uses the limit measured in the test above (3 parallel jobs).");
     fireEvent.change(limit, { target: { value: "5" } });
     await waitFor(() => expect(api.updateAppSettings).toHaveBeenCalledWith({
       transcoding: expect.objectContaining({
         gpu_parallel_overrides: { [completedMatrix.matrices[0].device_id]: { "hevc:av1": 5 } },
       }),
+    }));
+  });
+
+  it("renames an accelerator in place and restores its detected name", async () => {
+    render(<TranscodingSettingsPanel settings={appSettings} appSettingsLoaded onUpdated={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Expand Accelerators" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Test Hardware" }));
+    const device = completedMatrix.matrices[0];
+    const header = (await screen.findByText(device.device_name)).closest("summary") as HTMLElement;
+    const accordion = header.closest("details");
+    const wasOpen = accordion?.open;
+
+    fireEvent.click(within(header).getByRole("button", { name: "Edit accelerator name" }));
+    fireEvent.change(within(header).getByRole("textbox"), { target: { value: "  Main GPU  " } });
+    fireEvent.click(within(header).getByRole("button", { name: "Save accelerator name" }));
+    expect(within(header).getByText("Main GPU")).toBeInTheDocument();
+    expect(accordion?.open).toBe(wasOpen);
+    await waitFor(() => expect(api.updateAppSettings).toHaveBeenCalledWith({
+      transcoding: expect.objectContaining({ accelerator_names: { [`local:${device.device_id}`]: "Main GPU" } }),
+    }));
+
+    fireEvent.click(await within(header).findByRole("button", { name: "Edit accelerator name" }));
+    fireEvent.click(within(header).getByRole("button", { name: /Restore default name/ }));
+    expect(within(header).getByText(device.device_name)).toBeInTheDocument();
+    await waitFor(() => expect(api.updateAppSettings).toHaveBeenLastCalledWith({
+      transcoding: expect.objectContaining({ accelerator_names: {} }),
     }));
   });
 

@@ -612,6 +612,7 @@ def test_update_app_settings_persists_split_ignore_patterns_and_merges_effective
             "cpu_budget_percent": 90,
             "cpu_parallel_jobs": "auto",
             "gpu_parallel_jobs_per_device": 1,
+            "accelerator_names": {},
             "gpu_parallel_overrides": {},
             "default_output_mode": "transcode_output",
             "on_error": "continue",

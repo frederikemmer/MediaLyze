@@ -617,14 +617,13 @@ def _device_group_key(device: TranscodeHardwareDevice) -> str:
 GPU_SLOT_BUDGET = lcm(*range(1, MAX_PARALLEL_PROBE_JOBS + 1))
 
 
-def gpu_job_capacity(
+def gpu_job_directions(
     settings: Settings,
-    preferences: TranscodingSettingsRead,
     capabilities: TranscodeCapabilitiesRead,
     device_id: str,
     plan: TranscodePlan,
     source_codecs: dict[int, str | None],
-) -> tuple[str, int]:
+) -> tuple[str, dict[str, int | None]]:
     device = next((item for item in capabilities.devices if item.id == device_id), None)
     group_id = _device_group_key(device) if device else f"device:{device_id}"
     matrix = load_transcode_matrix(settings)
@@ -633,20 +632,32 @@ def gpu_job_capacity(
         group = next((item for item in matrix.matrices if item.device_id == group_id), None)
         if group:
             cells = {(cell.decode_codec, cell.encode_codec): cell for cell in group.cells if cell.status == "hardware"}
-    overrides = preferences.gpu_parallel_overrides.get(group_id, {})
-    limits = []
+    directions: dict[str, int | None] = {}
     for decision in plan.video_streams:
         if decision.action != "encode":
             continue
         source = _canonical_transcode_codec(source_codecs.get(decision.stream_index))
         target = _canonical_transcode_codec(decision.codec) or _encoder_codec(decision.encoder)
         cell = cells.get((source, target))
+        direction = f"{source}:{target}"
         measured = cell.max_parallel_jobs if cell and cell.encoder == decision.encoder else None
-        limits.append(
-            overrides.get(f"{source}:{target}", measured or preferences.gpu_parallel_jobs_per_device)
-            if cell else preferences.gpu_parallel_jobs_per_device
-        )
-    return group_id, min(MAX_PARALLEL_PROBE_JOBS, min(limits, default=preferences.gpu_parallel_jobs_per_device))
+        if direction not in directions or measured is None:
+            directions[direction] = measured
+    return group_id, directions
+
+
+def gpu_job_limit(
+    preferences: TranscodingSettingsRead,
+    group_id: str,
+    directions: dict[str, int | None],
+) -> int:
+    overrides = preferences.gpu_parallel_overrides.get(group_id, {})
+    fallback = preferences.gpu_parallel_jobs_per_device
+    limits = (
+        overrides.get(direction, measured or fallback)
+        for direction, measured in directions.items()
+    )
+    return min(MAX_PARALLEL_PROBE_JOBS, min(limits, default=fallback))
 
 
 def _device_group_name(devices: list[TranscodeHardwareDevice]) -> str:

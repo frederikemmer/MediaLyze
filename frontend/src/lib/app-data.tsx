@@ -179,6 +179,7 @@ function normalizeAppSettings(payload: Partial<AppSettings> | null | undefined):
         payload?.transcoding?.cpu_budget_percent ?? DEFAULT_TRANSCODING.cpu_budget_percent,
       cpu_parallel_jobs:
         payload?.transcoding?.cpu_parallel_jobs ?? DEFAULT_TRANSCODING.cpu_parallel_jobs,
+      accelerator_names: payload?.transcoding?.accelerator_names ?? {},
       gpu_parallel_overrides: payload?.transcoding?.gpu_parallel_overrides ?? {},
       gpu_parallel_jobs_per_device:
         payload?.transcoding?.gpu_parallel_jobs_per_device ?? DEFAULT_TRANSCODING.gpu_parallel_jobs_per_device,

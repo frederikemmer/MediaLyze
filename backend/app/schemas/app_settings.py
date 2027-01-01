@@ -2,7 +2,7 @@ from enum import Enum
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 
 SCAN_WORKER_COUNT_MIN = 1
@@ -84,10 +84,14 @@ ReplacementTrashDirectory = Annotated[str, Field(min_length=1, max_length=120), 
 GpuParallelOverrides = dict[str, dict[str, Annotated[int, Field(ge=1, le=20)]]]
 
 
+AcceleratorNames = dict[str, Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]]
+
+
 class TranscodingSettingsRead(BaseModel):
     execution_mode: Literal["hardware_required", "cpu_only"] = "hardware_required"
     cpu_budget_percent: int = Field(default=90, ge=1, le=100)
     cpu_parallel_jobs: Literal["auto"] | int = Field(default="auto")
+    accelerator_names: AcceleratorNames = Field(default_factory=dict)
     gpu_parallel_overrides: GpuParallelOverrides = Field(default_factory=dict)
     gpu_parallel_jobs_per_device: int = Field(default=1, ge=1, le=8)
     default_output_mode: Literal["transcode_output", "same_directory", "replace_original"] = "transcode_output"
@@ -108,6 +112,7 @@ class TranscodingSettingsUpdate(BaseModel):
     execution_mode: Literal["hardware_required", "cpu_only"] | None = None
     cpu_budget_percent: int | None = Field(default=None, ge=1, le=100)
     cpu_parallel_jobs: Literal["auto"] | Annotated[int, Field(ge=1, le=64)] | None = None
+    accelerator_names: AcceleratorNames | None = None
     gpu_parallel_overrides: GpuParallelOverrides | None = None
     gpu_parallel_jobs_per_device: int | None = Field(default=None, ge=1, le=8)
     default_output_mode: Literal["transcode_output", "same_directory", "replace_original"] | None = None

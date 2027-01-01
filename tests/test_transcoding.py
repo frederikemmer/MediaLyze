@@ -2375,12 +2375,68 @@ def test_gpu_capacity_shares_render_node_and_uses_codec_override(monkeypatch, tm
         TranscodeStreamPlan(stream_index=0, action="encode", codec="h264", encoder="h264_qsv"),
     ])
     preferences = TranscodingSettingsRead()
-    args = (_settings(tmp_path), preferences, capabilities)
-    assert transcode_matrix.gpu_job_capacity(*args, "intel", plan, {0: "hevc"}) == (group_id, 3)
-    preferences.gpu_parallel_overrides = {group_id: {"hevc:h264": 5}}
+    args = (_settings(tmp_path), capabilities)
+    group, directions = transcode_matrix.gpu_job_directions(*args, "intel", plan, {0: "hevc"})
+    assert group == group_id
+    assert transcode_matrix.gpu_job_limit(preferences, group, directions) == 3
     plan.video_streams[0].encoder = "h264_vaapi"
-    assert transcode_matrix.gpu_job_capacity(*args, "vaapi", plan, {0: "hevc"}) == (group_id, 5)
-    assert transcode_matrix.gpu_job_capacity(*args, "vaapi", plan, {0: "vp9"}) == (group_id, 1)
+    group, directions = transcode_matrix.gpu_job_directions(*args, "vaapi", plan, {0: "hevc"})
+    assert group == group_id
+    preferences.gpu_parallel_overrides = {group_id: {"hevc:h264": 4}}
+    assert transcode_matrix.gpu_job_limit(preferences, group, directions) == 4
+    preferences.gpu_parallel_overrides[group_id]["hevc:h264"] = 3
+    assert transcode_matrix.gpu_job_limit(preferences, group, directions) == 3
+    group, directions = transcode_matrix.gpu_job_directions(*args, "vaapi", plan, {0: "vp9"})
+    assert transcode_matrix.gpu_job_limit(preferences, group, directions) == 1
+
+
+def test_waiting_gpu_job_uses_changed_limit_on_next_reservation(monkeypatch, tmp_path):
+    from backend.app.schemas.app_settings import AppSettingsUpdate
+    from backend.app.services import runtime as runtime_module
+    from backend.app.services.app_settings import update_app_settings
+
+    factory = _session_factory()
+    settings = _settings(tmp_path)
+    capabilities = _selection_capabilities()
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_: capabilities)
+    monkeypatch.setattr(runtime_module, "get_transcode_capabilities", lambda *_: capabilities)
+    monkeypatch.setattr(runtime_module, "SessionLocal", factory)
+    monkeypatch.setattr(runtime_module, "get_federation_state", lambda *_: {"installation_id": "local"})
+    runtime = runtime_module.ScanRuntimeManager(settings)
+    monkeypatch.setattr(runtime, "request_history_storage_refresh", lambda: None)
+
+    with factory() as db:
+        source = _media_file(db, tmp_path)
+        plan = TranscodePlan(container="mkv", video_streams=[
+            TranscodeStreamPlan(stream_index=0, action="encode", codec="h264"),
+        ])
+        job, _ = transcoding.queue_transcode_job(db, settings, source, plan)
+        job_id = job.id
+        group_id = f"device:{job.device_id}"
+        direction = f"{source.video_streams[0].codec}:h264"
+        update_app_settings(db, AppSettingsUpdate(transcoding={
+            "gpu_parallel_overrides": {group_id: {direction: 4}},
+        }), settings)
+
+    requested = []
+
+    def reserve(_db, *, slots, **_kwargs):
+        requested.append(slots)
+        if len(requested) == 1:
+            raise runtime_module.FederationError("Busy", status_code=409)
+        runtime.transcode_shutting_down = True
+        raise runtime_module.FederationError("Busy", status_code=409)
+
+    def update_while_waiting(_seconds):
+        with factory() as db:
+            update_app_settings(db, AppSettingsUpdate(transcoding={
+                "gpu_parallel_overrides": {group_id: {direction: 3}},
+            }), settings)
+
+    monkeypatch.setattr(runtime_module, "reserve_resource", reserve)
+    monkeypatch.setattr(runtime_module.time, "sleep", update_while_waiting)
+    runtime._run_transcode_job(job_id)
+    assert requested == [runtime_module.GPU_SLOT_BUDGET // 4, runtime_module.GPU_SLOT_BUDGET // 3]
 
 
 @pytest.mark.parametrize("explicit_device, expected_valid", [(None, True), ("intel", False)])
@@ -2516,7 +2572,7 @@ def test_recovery_frees_unexpired_reservations_of_terminal_jobs(tmp_path, monkey
 
 
 def test_active_job_reservation_still_blocks_second_job(tmp_path, monkeypatch):
-    from backend.app.services.transcode_federation import reserve_resource, FederationError
+    from backend.app.services.transcode_federation import expire_resource_reservations, reserve_resource, FederationError
     monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
     with _session_factory()() as db:
         media_file = _media_file(db, tmp_path)
@@ -2526,6 +2582,7 @@ def test_active_job_reservation_still_blocks_second_job(tmp_path, monkeypatch):
         reservation = reserve_resource(db, owner_installation_id="local", resource_type="gpu",
             device_id="videotoolbox0", capacity=1, job_id=job.id, lease_seconds=3600)
         db.commit()
+        assert expire_resource_reservations(db, now=reservation.expires_at + timedelta(seconds=1)) == 0
         with pytest.raises(FederationError, match="busy"):
             reserve_resource(db, owner_installation_id="local", resource_type="gpu", device_id="videotoolbox0", capacity=1)
         db.refresh(reservation)

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- The local development launcher finds compatible Python installations outside the default PATH, can provision Python 3.12 through uv, and selects standalone Node on macOS for native frontend dependencies.
+- Rename accelerators inline in the transcoding performance matrix and restore their detected names using borderless icon buttons.
+- Apply GPU concurrency changes to waiting transcodes and label hardware totals as running jobs.
+- Style the transcoding overrides as a separate collapsible section with compact controls and measured automatic limits in tooltips.
 - Use measured hardware transcoding capacity per codec direction, with optional per-accelerator overrides. Automatic jobs prefer less busy GPUs and share capacity across Quick Sync and VAAPI on the same GPU.
 
 - Use matched Jellyfin compatibility metadata for transcoding release years and omit empty parentheses in generated names.

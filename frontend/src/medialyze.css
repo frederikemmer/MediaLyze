@@ -14449,6 +14449,22 @@ html[data-theme="dark"] {
   white-space: nowrap;
 }
 
+.transcode-capability-device-name .transcode-accelerator-name-action.secondary.icon-only-button {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  margin-left: 0;
+  border-radius: 6px;
+}
+
+.transcode-capability-device-name .transcode-accelerator-name-input {
+  width: 16rem;
+  min-width: 0;
+  padding: 0.25rem 0.45rem;
+  font: inherit;
+}
+
 .transcode-federation-member-pill {
   flex: 0 1 auto;
   max-width: min(240px, 100%);
@@ -14884,6 +14900,54 @@ html[data-theme="dark"] {
   transform: rotate(180deg);
 }
 
+.transcode-matrix-overrides {
+  margin: 0.25rem 0.8rem 0.8rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+}
+
+.transcode-matrix-overrides > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 36px;
+  padding: 0.35rem 0.65rem;
+  border-radius: 8px;
+  list-style: none;
+  color: var(--ink);
+  font-size: 0.82rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.transcode-matrix-overrides > summary::-webkit-details-marker {
+  display: none;
+}
+
+.transcode-matrix-overrides > summary:hover,
+.transcode-matrix-overrides[open] > summary {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.transcode-matrix-overrides > summary:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-2) 65%, transparent);
+  outline-offset: 2px;
+}
+
+.transcode-matrix-overrides > summary > svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.transcode-matrix-overrides[open] > summary > svg {
+  transform: rotate(90deg);
+}
+
+.transcode-matrix-overrides > .transcode-matrix-scroll {
+  margin-top: 0.55rem;
+  padding: 0;
+}
+
 .transcode-matrix-scroll {
   overflow-x: auto;
   padding: 0 0.8rem 0.8rem;
@@ -14978,6 +15042,54 @@ html[data-theme="dark"] {
   color: inherit;
   box-shadow: none;
   transform: none;
+}
+
+.transcode-matrix-override-control {
+  position: relative;
+  display: inline-grid;
+  width: min(100%, 4.5rem);
+  min-width: 3.5rem;
+  color: var(--muted);
+}
+
+.transcode-matrix-override-control[data-overridden="true"] {
+  color: var(--ink);
+}
+
+.transcode-matrix-override-control select {
+  appearance: none;
+  width: 100%;
+  min-height: 28px;
+  padding: 0.2rem 1rem 0.2rem 0.55rem;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.transcode-matrix-override-control select:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.transcode-matrix-override-control select:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+
+.transcode-matrix-override-control select:disabled {
+  cursor: default;
+}
+
+.transcode-matrix-override-control svg {
+  position: absolute;
+  inset-inline-end: 0.3rem;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 
 .transcode-matrix-tooltip-portal {

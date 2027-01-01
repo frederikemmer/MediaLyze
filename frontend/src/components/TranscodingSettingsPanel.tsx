@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useAutosaveNotifications } from "../lib/notification-actions";
 import { identityGeneration } from "../lib/access-session";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Cpu, FlaskConical, Gpu, Network } from "lucide-react";
+import { ChevronDown, ChevronRight, Cpu, FlaskConical, Gpu, Network, Pencil, RotateCcw, Save } from "lucide-react";
 
 import { AsyncPanel } from "./AsyncPanel";
 import { PanelEmptyState } from "./PanelEmptyState";
@@ -260,6 +260,7 @@ export function TranscodingSettingsPanel({
     partialMessage: t("notifications.actions.transcoding.settingsPartiallySaved", { defaultValue: "Some transcoding settings could not be saved." }),
   });
   const currentSettings = settings.transcoding ?? DEFAULT_TRANSCODING_SETTINGS;
+  const [acceleratorEdit, setAcceleratorEdit] = useState<{ key: string; name: string } | null>(null);
   const [openOverrideMatrices, setOpenOverrideMatrices] = useState<Record<string, boolean>>({});
   const [draft, setDraft] = useState<TranscodingSettings>(() => cloneTranscodingSettings(currentSettings));
   const [capabilities, setCapabilities] = useState<TranscodeCapabilities | null>(null);
@@ -434,6 +435,15 @@ export function TranscodingSettingsPanel({
     setDraft((current) => ({ ...current, [key]: value }));
   }
 
+  function saveAcceleratorName(key: string, name: string) {
+    const names = { ...draft.accelerator_names };
+    const customName = name.trim();
+    if (customName) names[key] = customName;
+    else delete names[key];
+    updateDraft("accelerator_names", names);
+    setAcceleratorEdit(null);
+  }
+
   const saveSettings = useCallback(async (settingsToSave: TranscodingSettings) => {
     if (originGeneration.current !== identityGeneration()) return;
     saveInFlight.current = true;
@@ -544,6 +554,13 @@ export function TranscodingSettingsPanel({
                   ? matrixExpansionState[matrixEntryKey]
                   : !hasStoredVisibleMatrixState && index === 0;
                 const deviceKind = matrixDeviceKind(deviceMatrix);
+                const customName = draft.accelerator_names?.[matrixEntryKey];
+                const displayName = customName ?? deviceMatrix.device_name;
+                const editingName = acceleratorEdit?.key === matrixEntryKey ? acceleratorEdit.name : null;
+                const canEditName = appSettingsLoaded && !saving;
+                const editNameLabel = t("transcoding.acceleratorEditName");
+                const saveNameLabel = t("transcoding.acceleratorSaveName");
+                const resetNameLabel = t("transcoding.acceleratorResetName", { name: deviceMatrix.device_name });
                 return (
                   <details
                     className="compatibility-profile-list-item transcode-device-matrix"
@@ -563,7 +580,48 @@ export function TranscodingSettingsPanel({
                           ) : (
                             <Gpu aria-hidden="true" className="transcode-capability-device-icon transcode-capability-device-icon-gpu" size={16} />
                           )}
-                          <strong>{deviceMatrix.device_name}</strong>
+                          {editingName === null ? (
+                            <>
+                              <strong title={displayName}>{displayName}</strong>
+                              <button type="button" className="secondary icon-only-button transcoding-job-action transcode-accelerator-name-action"
+                                aria-label={editNameLabel} title={editNameLabel} disabled={!canEditName}
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  setAcceleratorEdit({ key: matrixEntryKey, name: displayName });
+                                }}>
+                                <Pencil aria-hidden="true" size={14} />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <input className="transcode-accelerator-name-input" autoFocus maxLength={120}
+                                aria-label={editNameLabel} value={editingName}
+                                onChange={(event) => setAcceleratorEdit({ key: matrixEntryKey, name: event.target.value })}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Escape") setAcceleratorEdit(null);
+                                  if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    if (canEditName && editingName.trim()) saveAcceleratorName(matrixEntryKey, editingName);
+                                  }
+                                }} />
+                              <button type="button" className="secondary icon-only-button transcoding-job-action transcode-accelerator-name-action"
+                                aria-label={saveNameLabel} title={saveNameLabel} disabled={!canEditName || !editingName.trim()}
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  saveAcceleratorName(matrixEntryKey, editingName);
+                                }}>
+                                <Save aria-hidden="true" size={14} />
+                              </button>
+                              <button type="button" className="secondary icon-only-button transcoding-job-action transcode-accelerator-name-action"
+                                aria-label={resetNameLabel} title={resetNameLabel} disabled={!canEditName}
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  saveAcceleratorName(matrixEntryKey, "");
+                                }}>
+                                <RotateCcw aria-hidden="true" size={14} />
+                              </button>
+                            </>
+                          )}
                           <span className={`badge transcode-federation-member-pill${memberInstallationId === null ? " transcode-federation-local-pill" : ""}`}>
                             {memberName ?? "local"}
                           </span>
@@ -621,11 +679,14 @@ export function TranscodingSettingsPanel({
                   </table>
                     </div>
                     {!memberInstallationId && deviceMatrix.cells.some((cell) => cell.status === "hardware") ? (
-                      <details onToggle={(event) => {
+                      <details className="transcode-matrix-overrides" onToggle={(event) => {
                         const open = event.currentTarget.open;
                         setOpenOverrideMatrices((current) => ({ ...current, [matrixEntryKey]: open }));
                       }}>
-                        <summary>{t("transcoding.matrixParallelOverrides")}</summary>
+                        <summary>
+                          <ChevronRight size={16} aria-hidden="true" />
+                          <span>{t("transcoding.matrixParallelOverrides")}</span>
+                        </summary>
                         {openOverrideMatrices[matrixEntryKey] ? <div className="transcode-matrix-scroll" tabIndex={0}>
                           <table className="transcode-matrix-table">
                             <thead>
@@ -643,23 +704,31 @@ export function TranscodingSettingsPanel({
                                     const direction = `${decode}:${encode}`;
                                     const overrides = draft.gpu_parallel_overrides ?? {};
                                     const groupOverrides = overrides[deviceMatrix.device_id] ?? {};
+                                    const override = groupOverrides[direction];
+                                    const automaticHint = override === undefined && cell?.max_parallel_jobs
+                                      ? t("transcoding.matrixParallelAutoHint", { limit: cell.max_parallel_jobs })
+                                      : undefined;
                                     return (
                                       <td key={encode}>
                                         {cell?.status === "hardware" ? (
-                                          <select
-                                            aria-label={`${deviceMatrix.device_name}: ${formatCodecLabel(decode, "video")} → ${formatCodecLabel(encode, "video")}`}
-                                            value={groupOverrides[direction] ?? ""}
-                                            disabled={!appSettingsLoaded || saving}
-                                            onChange={(event) => {
-                                              const next = { ...groupOverrides };
-                                              if (event.target.value) next[direction] = Number(event.target.value);
-                                              else delete next[direction];
-                                              updateDraft("gpu_parallel_overrides", { ...overrides, [deviceMatrix.device_id]: next });
-                                            }}
-                                          >
-                                            <option value="">{t("transcoding.auto")}{cell.max_parallel_jobs ? ` (${cell.max_parallel_jobs})` : ""}</option>
-                                            {Array.from({ length: 20 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
-                                          </select>
+                                          <span className="transcode-matrix-override-control" data-overridden={override !== undefined}>
+                                            <select
+                                              aria-label={`${displayName}: ${formatCodecLabel(decode, "video")} → ${formatCodecLabel(encode, "video")}`}
+                                              value={override ?? ""}
+                                              title={automaticHint}
+                                              disabled={!appSettingsLoaded || saving}
+                                              onChange={(event) => {
+                                                const next = { ...groupOverrides };
+                                                if (event.target.value) next[direction] = Number(event.target.value);
+                                                else delete next[direction];
+                                                updateDraft("gpu_parallel_overrides", { ...overrides, [deviceMatrix.device_id]: next });
+                                              }}
+                                            >
+                                              <option value="">Auto</option>
+                                              {Array.from({ length: 20 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
+                                            </select>
+                                            <ChevronDown size={12} aria-hidden="true" />
+                                          </span>
                                         ) : "—"}
                                       </td>
                                     );

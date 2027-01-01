@@ -72,7 +72,8 @@ from backend.app.schemas.transcoding import (
 )
 from backend.app.services.transcode_matrix import (
     GPU_SLOT_BUDGET,
-    gpu_job_capacity,
+    gpu_job_directions,
+    gpu_job_limit,
     load_transcode_matrix,
     transcode_matrix_test_progress,
 )
@@ -2676,14 +2677,12 @@ def run_remote_attempt(
         if validation.hardware_backend:
             from backend.app.services.app_settings import get_app_settings
 
-            device_id, limit = gpu_job_capacity(
-                settings, get_app_settings(db, settings).transcoding, capabilities,
-                validation.device_id or f"backend:{validation.hardware_backend}",
+            device_id, gpu_directions = gpu_job_directions(
+                settings, capabilities, validation.device_id or f"backend:{validation.hardware_backend}",
                 validation.normalized_plan,
                 {stream.stream_index: stream.codec for stream in media_file.video_streams},
             )
             capacity = GPU_SLOT_BUDGET
-            resource_slots = GPU_SLOT_BUDGET // limit
             resource_type = "gpu"
         else:
             capacity = int(transcode_capacity(settings)["cpu_parallel_jobs"])
@@ -2708,6 +2707,9 @@ def run_remote_attempt(
             if attempt.lease_expires_at < utc_now():
                 raise FederationError("Origin heartbeat expired while waiting for a resource", status_code=409)
             try:
+                if resource_type == "gpu":
+                    limit = gpu_job_limit(get_app_settings(db, settings).transcoding, device_id, gpu_directions)
+                    resource_slots = GPU_SLOT_BUDGET // limit
                 reservation = reserve_resource(
                     db,
                     owner_installation_id=str(get_federation_state(db, settings)["installation_id"]),
@@ -4049,7 +4051,15 @@ def expire_resource_reservations(db: Session, *, now: datetime | None = None) ->
         select(TranscodeResourceReservation).where(
             TranscodeResourceReservation.status == "active",
             or_(
-                TranscodeResourceReservation.expires_at < current,
+                # A local encode can outlast the nominal lease. Its worker
+                # releases the slot, or startup recovery clears it on restart.
+                (TranscodeResourceReservation.expires_at < current)
+                & or_(
+                    TranscodeResourceReservation.job_id.is_(None),
+                    TranscodeResourceReservation.job_id.not_in(
+                        select(TranscodeJob.id).where(TranscodeJob.status.in_([JobStatus.queued, JobStatus.running]))
+                    ),
+                ),
                 TranscodeResourceReservation.job_id.in_(
                     select(TranscodeJob.id).where(
                         TranscodeJob.status.in_([JobStatus.completed, JobStatus.failed, JobStatus.canceled])
