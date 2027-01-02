@@ -34,6 +34,7 @@ on:
         options:
           - all
           - linux
+          - linux-arm64
           - macos
           - windows
 
@@ -50,12 +51,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.platform == 'windows' && '[{"artifact_suffix":"windows","asset":"dist/desktop-app/MediaLyze.Setup.exe","os":"windows-latest"}]' || inputs.platform == 'macos' && '[{"artifact_suffix":"macos","asset":"dist/desktop-app/MediaLyze-arm64.dmg","os":"macos-latest"}]' || inputs.platform == 'linux' && '[{"artifact_suffix":"linux","asset":"dist/desktop-app/MediaLyze.AppImage","os":"ubuntu-latest"}]' || '[{"artifact_suffix":"linux","asset":"dist/desktop-app/MediaLyze.AppImage","os":"ubuntu-latest"},{"artifact_suffix":"macos","asset":"dist/desktop-app/MediaLyze-arm64.dmg","os":"macos-latest"},{"artifact_suffix":"windows","asset":"dist/desktop-app/MediaLyze.Setup.exe","os":"windows-latest"}]') }}
+        include: ${{ fromJSON(inputs.platform == 'linux-arm64' && '[{"artifact_suffix":"linux-arm64","asset":"dist/desktop-app/MediaLyze.AppImage","os":"ubuntu-24.04-arm"}]' || inputs.platform == 'windows' && '[{"artifact_suffix":"windows","asset":"dist/desktop-app/MediaLyze.Setup.exe","os":"windows-latest"}]' || inputs.platform == 'macos' && '[{"artifact_suffix":"macos","asset":"dist/desktop-app/MediaLyze-arm64.dmg","os":"macos-latest"}]' || inputs.platform == 'linux' && '[{"artifact_suffix":"linux","asset":"dist/desktop-app/MediaLyze.AppImage","os":"ubuntu-latest"}]' || '[{"artifact_suffix":"linux","asset":"dist/desktop-app/MediaLyze.AppImage","os":"ubuntu-latest"},{"artifact_suffix":"macos","asset":"dist/desktop-app/MediaLyze-arm64.dmg","os":"macos-latest"},{"artifact_suffix":"windows","asset":"dist/desktop-app/MediaLyze.Setup.exe","os":"windows-latest"}]') }}
 
     steps:
       - name: Validate build request
         shell: bash
         run: |
+          if [[ "${IS_RELEASE_BUILD}" == "true" && "${RUNNER_ARCH}" == "ARM64" && "${RUNNER_OS}" == "Linux" ]]; then
+            echo "Linux ARM64 is currently available only for dev builds." >&2
+            exit 1
+          fi
           if [[ "${IS_RELEASE_BUILD}" == "true" ]] && [[ -z "${RELEASE_TAG}" ]]; then
             echo "A release build requires a tag_name input." >&2
             exit 1
@@ -137,25 +142,25 @@ jobs:
           fi
 
       - name: Restore static Linux ffprobe
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         id: linux_ffprobe_cache
         uses: actions/cache@v4
         with:
           path: dist/ffprobe-bundle/ffprobe
-          key: linux-static-ffprobe-v1-${{ hashFiles('desktop/scripts/build-linux-static-ffprobe.sh') }}
+          key: linux-static-ffprobe-v1-${{ runner.arch }}-${{ hashFiles('desktop/scripts/build-linux-static-ffprobe.sh') }}
 
       - name: Install static ffprobe build tools
-        if: matrix.os == 'ubuntu-latest' && steps.linux_ffprobe_cache.outputs.cache-hit != 'true'
+        if: runner.os == 'Linux' && steps.linux_ffprobe_cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential ca-certificates curl nasm pkg-config xz-utils musl-tools binutils
 
       - name: Build static ffprobe on Linux
-        if: matrix.os == 'ubuntu-latest' && steps.linux_ffprobe_cache.outputs.cache-hit != 'true'
+        if: runner.os == 'Linux' && steps.linux_ffprobe_cache.outputs.cache-hit != 'true'
         run: desktop/scripts/build-linux-static-ffprobe.sh
 
       - name: Validate restored Linux ffprobe
-        if: matrix.os == 'ubuntu-latest' && steps.linux_ffprobe_cache.outputs.cache-hit == 'true'
+        if: runner.os == 'Linux' && steps.linux_ffprobe_cache.outputs.cache-hit == 'true'
         shell: bash
         run: |
           chmod +x dist/ffprobe-bundle/ffprobe
@@ -266,7 +271,7 @@ jobs:
           "${ffmpeg_bin}" -hide_banner -loglevel error -f lavfi -i color=c=black:s=64x64:d=0.1 -frames:v 1 -c:v mpeg4 -f null -
 
       - name: Build desktop artifacts
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: npm run dist -- --publish never
         working-directory: desktop
         env:
@@ -356,7 +361,7 @@ jobs:
           fi
 
       - name: Verify Linux AppImage ffprobe bundle
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail

@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Add an optional Linux ARM64 desktop dev build for Raspberry Pi testing.
 - Show Transcoding Federation controls in development builds for cross-device testing.
 - Update Vite and desktop build dependencies to address three Dependabot alerts.
 - Keep transcodes running through temporary SQLite locks on progress updates and retry locked queue admissions.
