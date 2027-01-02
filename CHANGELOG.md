@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Show Transcoding Federation controls in development builds for cross-device testing.
+- Update Vite and desktop build dependencies to address three Dependabot alerts.
 - Keep transcodes running through temporary SQLite locks on progress updates and retry locked queue admissions.
 - The local development launcher finds compatible Python installations outside the default PATH, can provision Python 3.12 through uv, and selects standalone Node on macOS for native frontend dependencies.
 - Rename accelerators inline in the transcoding performance matrix and restore their detected names using borderless icon buttons.
