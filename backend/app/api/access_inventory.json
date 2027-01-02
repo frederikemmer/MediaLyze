@@ -39,6 +39,7 @@
   "GET /dashboard": "dashboard",
   "GET /dashboard/comparison": "dashboard_comparison",
   "GET /dashboard/history": "dashboard_history",
+  "GET /desktop/transcode-activity": "desktop_transcode_activity_route",
   "GET /desktop/update-reminder": "desktop_update_reminder",
   "GET /files/search": "file_search",
   "GET /files/{file_id}": "file_detail",

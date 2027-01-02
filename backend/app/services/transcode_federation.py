@@ -28,6 +28,7 @@ from contextlib import nullcontext
 import secrets
 import shutil
 import socket
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -40,6 +41,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
+import psutil
 from sqlalchemy import or_, func, select, update
 from sqlalchemy.orm import Session
 
@@ -95,10 +97,10 @@ DISCOVERY_MESSAGE = "medialyze-transcode-discovery"
 ENVELOPE_CONTEXT = b"medialyze-transcode-federation-envelope-v1"
 PAIRING_CONTEXT = b"medialyze-transcode-federation-pairing-v1"
 TIMESTAMP_TOLERANCE_SECONDS = 300
-PAIRING_CODE_ROTATION_SECONDS = 30
+PAIRING_CODE_ROTATION_SECONDS = 60
 PAIRING_CODE_LENGTH = 6
 PAIRING_CODE_MODULUS = 10**PAIRING_CODE_LENGTH
-PAIRING_CODE_CLOCK_SKEW_BUCKETS = 1
+PAIRING_CODE_CLOCK_SKEW_SECONDS = 30
 PAIRING_CODE_CONTEXT = PAIRING_CONTEXT + b"-rotating-code-v1"
 FEDERATION_CAPABILITY_MATRIX_TIMEOUT_SECONDS = 300.0
 MAX_FEDERATION_ENDPOINTS = 16
@@ -467,13 +469,15 @@ def verify_pairing_code(settings: Settings, state: dict[str, Any], code: str) ->
     if len(candidate) != PAIRING_CODE_LENGTH or not all("0" <= char <= "9" for char in candidate):
         return False
     secret = _effective_pairing_secret(settings, state)
-    current_bucket = _pairing_bucket()
+    now = time.time()
+    earliest_bucket = _pairing_bucket(now - PAIRING_CODE_CLOCK_SKEW_SECONDS)
+    latest_bucket = _pairing_bucket(now + PAIRING_CODE_CLOCK_SKEW_SECONDS)
     return any(
         hmac.compare_digest(
             candidate,
-            _pairing_code_for_bucket(secret, current_bucket + offset),
+            _pairing_code_for_bucket(secret, bucket),
         )
-        for offset in range(-PAIRING_CODE_CLOCK_SKEW_BUCKETS, PAIRING_CODE_CLOCK_SKEW_BUCKETS + 1)
+        for bucket in range(earliest_bucket, latest_bucket + 1)
     )
 
 
@@ -617,9 +621,8 @@ def _local_network_endpoints(settings: Settings, state: dict[str, Any]) -> tuple
     """Return hostname and IP URLs that can be used for direct pairing.
 
     Explicitly advertised endpoints are authoritative and may use a different
-    scheme or externally mapped port.  Local aliases are only shown when they
-    resolve to at least one non-loopback address, so the settings page does not
-    present localhost or wildcard bindings as reachable peer addresses.
+    scheme or externally mapped port. Linux desktop builds also advertise
+    active interface addresses, even if the hostname only resolves to loopback.
     """
 
     hostname_urls: list[str] = []
@@ -651,6 +654,24 @@ def _local_network_endpoints(settings: Settings, state: dict[str, Any]) -> tuple
         if host not in local_hosts:
             local_hosts.append(host)
 
+    interface_ips: list[str] = []
+    if settings.is_desktop and sys.platform == "linux":
+        try:
+            interfaces = psutil.net_if_addrs()
+            interface_stats = psutil.net_if_stats()
+        except (OSError, psutil.Error):
+            interfaces = {}
+            interface_stats = {}
+        for name, addresses in interfaces.items():
+            status = interface_stats.get(name)
+            if status is None or not status.isup:
+                continue
+            for address in addresses:
+                if address.family in {socket.AF_INET, socket.AF_INET6}:
+                    ip = _usable_network_ip(address.address.split("%", 1)[0])
+                    if ip:
+                        _append_unique(interface_ips, ip)
+
     for host in local_hosts:
         literal_ip = _usable_network_ip(host)
         if literal_ip:
@@ -664,7 +685,7 @@ def _local_network_endpoints(settings: Settings, state: dict[str, Any]) -> tuple
                 type=socket.SOCK_STREAM,
             )
         except OSError:
-            continue
+            resolved = []
         resolved_ips: list[str] = []
         for result in resolved:
             if len(result) < 5 or not result[4]:
@@ -672,11 +693,13 @@ def _local_network_endpoints(settings: Settings, state: dict[str, Any]) -> tuple
             resolved_ip = _usable_network_ip(str(result[4][0]))
             if resolved_ip:
                 _append_unique(resolved_ips, resolved_ip)
-        if not resolved_ips:
-            continue
-        _append_unique(hostname_urls, _format_local_endpoint(host, settings.federation_port))
+        if resolved_ips or interface_ips:
+            _append_unique(hostname_urls, _format_local_endpoint(host, settings.federation_port))
         for resolved_ip in resolved_ips:
             _append_unique(ip_urls, _format_local_endpoint(resolved_ip, settings.federation_port))
+
+    for ip in interface_ips:
+        _append_unique(ip_urls, _format_local_endpoint(ip, settings.federation_port))
 
     return hostname_urls, ip_urls
 
@@ -693,8 +716,6 @@ def _local_advertised_endpoint_urls(settings: Settings, state: dict[str, Any]) -
 
 def _local_resources(db: Session, settings: Settings, capabilities: dict[str, Any]) -> dict[str, Any]:
     try:
-        import psutil
-
         cpu_threads = int(psutil.cpu_count(logical=True) or 1)
     except Exception:
         cpu_threads = 1
@@ -1234,19 +1255,22 @@ def federation_read(
         ).all()
         if member.installation_id not in excluded
     ]
-    peers = []
+    paired_ids = {member.installation_id for member in members if member.status == "active"}
+    peers = {}
     for peer in discovered:
         try:
             # An excluded member is no longer trusted, but it may still be
             # visible on the LAN. Keep it in discovery so the user can see
             # the result of disconnecting it and explicitly pair it again.
-            peers.append(TranscodeFederationPeerRead.model_validate(peer))
+            candidate = TranscodeFederationPeerRead.model_validate(peer)
+            if candidate.installation_id not in paired_ids:
+                peers[candidate.installation_id] = candidate
         except Exception:
             continue
     return TranscodeFederationRead(
         settings=federation_settings_read(db, settings, runtime=runtime),
         members=members,
-        discovered=peers,
+        discovered=list(peers.values()),
     )
 
 
@@ -1296,8 +1320,6 @@ def _upsert_member(
         )
         db.add(member)
     else:
-        member.federation_id = str(descriptor.get("federation_id") or member.federation_id)
-        member.display_name = str(descriptor.get("display_name") or member.display_name)
         previous_endpoints = set(_member_endpoint_urls(member))
         incoming_endpoints = descriptor.get("endpoint_urls")
         if isinstance(incoming_endpoints, (list, tuple, set)) and incoming_endpoints:
@@ -1306,6 +1328,11 @@ def _upsert_member(
             member.endpoint_urls = _normalize_endpoint_list(member.endpoint_urls or [])
         if set(member.endpoint_urls) - previous_endpoints:
             member.network_probe_at = None
+        # A third-party discovery report cannot replace a direct connection state.
+        if connection_status == "discovered" and member.shared_secret and not shared_secret:
+            return member
+        member.federation_id = str(descriptor.get("federation_id") or member.federation_id)
+        member.display_name = str(descriptor.get("display_name") or member.display_name)
         member.protocol_version = int(descriptor.get("protocol_version") or member.protocol_version or 1)
         if descriptor.get("application_version"):
             member.application_version = str(descriptor["application_version"])
@@ -2754,6 +2781,7 @@ def run_remote_attempt(
             shell=False,
             **get_hidden_subprocess_kwargs(),
         )
+        report: dict[str, str] = {}
         with drain_transcode_process(
             process, lambda: bool(is_cancel_requested and is_cancel_requested(attempt_id)),
         ) as read_diagnostics:
@@ -2785,9 +2813,11 @@ def run_remote_attempt(
                     if "=" not in line:
                         continue
                     key, value = line.split("=", 1)
-                    _update_progress(attempt, key, value, duration)
-                    attempt.heartbeat_at = utc_now()
-                    if key == "progress" or attempt.heartbeat_at.second % 2 == 0:
+                    report[key] = value
+                    if key == "progress":
+                        _update_progress(attempt, report, duration)
+                        report.clear()
+                        attempt.heartbeat_at = utc_now()
                         db.commit()
             return_code = process.wait()
             stderr = read_diagnostics()
@@ -3655,15 +3685,35 @@ def _resolve_worker_plan(
     if not capabilities.ffmpeg_available:
         return capabilities, None, capabilities.error or "FFmpeg is unavailable on this worker"
     execution_mode = plan.execution_mode or "hardware_required"
+    preferred_capabilities = capabilities
+    if execution_mode == "hardware_preferred" and not candidate.is_local:
+        resources = candidate.resources
+        raw_policy = resources.get("resource_policy")
+        gpu_policy = raw_policy.get("gpu") if isinstance(raw_policy, dict) else None
+        blocked = {device for device, allowed in gpu_policy.items() if allowed is False} if isinstance(gpu_policy, dict) else set()
+        gpu_devices = resources.get("gpu_devices")
+        if isinstance(gpu_devices, list):
+            blocked.update(
+                str(item["id"]) for item in gpu_devices
+                if isinstance(item, dict) and item.get("id") and item.get("accepted") is False
+            )
+        preferred_capabilities = capabilities.model_copy(update={
+            "devices": [device for device in capabilities.devices if device.id not in blocked],
+        })
     resolved_plan, errors = resolve_transcode_plan_encoders(
         plan,
-        capabilities,
+        preferred_capabilities,
         execution_mode=execution_mode,
         target_device_id=plan.target_device_id,
         force_auto=plan.target_mode != "local",
     )
     if errors:
         return capabilities, None, "; ".join(errors)
+    if execution_mode == "hardware_preferred" and not candidate.is_local:
+        # Send an already selected execution path, including to older workers.
+        resolved_plan.execution_mode = (
+            "hardware_required" if _has_hardware_video(resolved_plan) else "cpu_only"
+        )
     return capabilities, resolved_plan, None
 
 
@@ -3674,6 +3724,13 @@ def _capability_encoders(candidate: WorkerCandidate) -> list[dict[str, Any]]:
 
 def _is_hardware_encoder(encoder: str) -> bool:
     return any(encoder.lower().endswith(marker) for marker in HARDWARE_ENCODER_MARKERS)
+
+
+def _has_hardware_video(plan: TranscodePlan) -> bool:
+    return any(
+        item.action == "encode" and item.encoder and _is_hardware_encoder(item.encoder)
+        for item in plan.video_streams
+    )
 
 
 def _worker_resource_allowed(candidate: WorkerCandidate, plan: TranscodePlan, requested: list[str]) -> tuple[bool, str]:
@@ -3811,6 +3868,8 @@ def select_worker(
     chosen = min(
         eligible,
         key=lambda item: (
+            plan.execution_mode == "hardware_preferred"
+            and not (item.resolved_plan and _has_hardware_video(item.resolved_plan)),
             round(item.estimated_seconds, 6),
             0 if item.candidate.is_local else 1,
             item.candidate.installation_id,
@@ -4180,10 +4239,13 @@ def choose_worker_for_media_file(db: Session, settings: Settings, media_file: An
         }
     )
     candidates = candidates_for_plan(db, settings, effective_plan)
-    if plan.target_mode == "member" and not any(
-        not item.is_local and item.installation_id == plan.target_member_id for item in candidates
-    ):
-        raise FederationError("The selected federation member is not connected", status_code=409)
+    if plan.target_mode == "member":
+        candidates = [
+            item for item in candidates
+            if not item.is_local and item.installation_id == plan.target_member_id
+        ]
+        if not candidates:
+            raise FederationError("The selected federation member is not connected", status_code=409)
     return select_worker(
         candidates,
         effective_plan,

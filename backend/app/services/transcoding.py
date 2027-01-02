@@ -19,7 +19,7 @@ from time import monotonic
 from typing import Callable
 from uuid import uuid4
 
-from sqlalchemy import delete, func, or_, select, update, text
+from sqlalchemy import String, case, delete, func, literal, or_, select, text, union_all, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -41,6 +41,7 @@ from backend.app.models.entities import (
     SubtitleStream,
     TranscodeFederationMember,
     TranscodeJob,
+    TranscodeRemoteAttempt,
     TranscodeResourceReservation,
     TranscodePreset,
     TranscodeVariant,
@@ -48,6 +49,8 @@ from backend.app.models.entities import (
     VideoStream,
 )
 from backend.app.schemas.transcoding import (
+    DesktopTranscodeActivityItem,
+    DesktopTranscodeActivityRead,
     ExternalSubtitlePlan,
     FileTranscodeRead,
     TranscodeCapabilitiesRead,
@@ -2588,7 +2591,7 @@ def _automatic_plan_device(
                 capabilities, kind="video", codec=codec or "",
                 execution_mode="hardware_required", target_device_id=device.id,
             )
-            if decision.encoder and plan.target_mode == "local":
+            if decision.encoder and plan.target_mode == "local" and plan.execution_mode != "hardware_preferred":
                 candidates = [item for item in candidates if item.name == decision.encoder]
             if not candidates:
                 break
@@ -2657,6 +2660,20 @@ def resolve_transcode_plan_encoders(
     normalized_plan = plan.model_copy(deep=True)
     mode = execution_mode or normalized_plan.execution_mode or "hardware_required"
     selected_device_id = target_device_id or normalized_plan.target_device_id
+    prefer_hardware = mode == "hardware_preferred"
+    if prefer_hardware and any(
+        item.action == TranscodeStreamAction.encode for item in normalized_plan.video_streams
+    ):
+        hardware_capabilities = capabilities
+        if selected_device_id:
+            hardware_capabilities = capabilities.model_copy(update={
+                "devices": [device for device in capabilities.devices if device.id == selected_device_id],
+            })
+        selected_device_id = _automatic_plan_device(
+            normalized_plan, hardware_capabilities, source_codecs={},
+        ) or "cpu"
+        normalized_plan.target_device_id = selected_device_id
+        mode = "cpu_only" if selected_device_id == "cpu" else "hardware_required"
     errors: list[str] = []
     stream_groups = (
         ("video", normalized_plan.video_streams),
@@ -2676,7 +2693,7 @@ def resolve_transcode_plan_encoders(
                 )
                 continue
             decision.codec = codec
-            should_resolve = force_auto or not decision.encoder
+            should_resolve = force_auto or not decision.encoder or (prefer_hardware and kind == "video")
             if not should_resolve:
                 continue
             candidates = _automatic_encoder_candidates(
@@ -2813,7 +2830,7 @@ def validate_transcode_plan(
     execution_mode = plan.execution_mode or app_settings.transcoding.execution_mode
     plan.execution_mode = execution_mode
     device_id_override = device_id_override or plan.target_device_id
-    if execution_mode == "hardware_required" and not device_id_override:
+    if execution_mode in {"hardware_required", "hardware_preferred"} and not device_id_override:
         # Import locally: the hardware-test service itself uses this module.
         from backend.app.services.transcode_matrix import _device_group_key, load_transcode_matrix
 
@@ -2843,6 +2860,8 @@ def validate_transcode_plan(
         target_device_id=device_id_override or plan.target_device_id,
         force_auto=plan.target_mode != "local",
     )
+    if execution_mode == "hardware_preferred":
+        device_id_override = plan.target_device_id
     errors: list[str] = []
     errors.extend(language_errors)
     errors.extend(encoder_errors)
@@ -2861,6 +2880,8 @@ def validate_transcode_plan(
         if connector_value is not None or getattr(plan, f"filename_{field}") is None:
             setattr(plan, f"filename_{field}", connector_value if connector_value is not None else local_value)
     warnings: list[str] = []
+    if execution_mode == "hardware_preferred" and device_id_override == "cpu" and not encoder_errors:
+        warnings.append("No compatible hardware encoder is available for this plan. Using CPU encoding.")
     for video in plan.video_streams:
         if video.action != "encode" or not video.encoder or not video.preset:
             continue
@@ -3664,7 +3685,7 @@ def record_transcode_speed(job: TranscodeJob, *, final: bool = False) -> None:
 
 
 def _update_progress(
-    job: TranscodeJob,
+    job: TranscodeJob | TranscodeRemoteAttempt,
     report: dict[str, str],
     duration: float,
     *,
@@ -4270,6 +4291,54 @@ def get_file_transcode(db: Session, settings: Settings, media_file: MediaFile) -
         attachments=_attachment_summaries(media_file),
         variants=[_serialize_variant(db, item) for item in variants],
         jobs=_serialize_transcode_jobs(db, jobs),
+    )
+
+
+def desktop_transcode_activity(db: Session) -> DesktopTranscodeActivityRead:
+    local = select(
+        TranscodeJob.source_path_snapshot.label("filename"),
+        literal(False).label("remote_worker"),
+        TranscodeJob.status.cast(String).label("status"),
+        TranscodeJob.processing_phase.label("phase"),
+        TranscodeJob.progress_percent,
+        TranscodeJob.updated_at,
+    ).where(TranscodeJob.status.in_([JobStatus.queued, JobStatus.running]))
+    incoming = select(
+        TranscodeRemoteAttempt.source_filename,
+        literal(True),
+        TranscodeRemoteAttempt.status,
+        TranscodeRemoteAttempt.processing_phase,
+        TranscodeRemoteAttempt.progress_percent,
+        TranscodeRemoteAttempt.updated_at,
+    ).where(
+        TranscodeRemoteAttempt.job_id.is_(None),
+        TranscodeRemoteAttempt.status.in_(["accepted", "waiting_for_transfer", "running", "result_ready"]),
+    )
+    activity = union_all(local, incoming).subquery()
+    running = activity.c.status.in_(["running", "result_ready"])
+    rows = db.execute(
+        select(
+            activity,
+            func.count().over().label("total"),
+            func.sum(case((running, 1), else_=0)).over().label("running"),
+        ).order_by(running.desc(), activity.c.updated_at.desc()).limit(5)
+    ).mappings().all()
+    if not rows:
+        return DesktopTranscodeActivityRead()
+
+    return DesktopTranscodeActivityRead(
+        running=rows[0]["running"],
+        waiting=rows[0]["total"] - rows[0]["running"],
+        items=[
+            DesktopTranscodeActivityItem(
+                filename=row["filename"].replace("\\", "/").rsplit("/", 1)[-1],
+                remote_worker=row["remote_worker"],
+                status=row["status"],
+                phase=row["phase"],
+                progress_percent=row["progress_percent"],
+            )
+            for row in rows
+        ],
     )
 
 

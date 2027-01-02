@@ -88,7 +88,7 @@ AcceleratorNames = dict[str, Annotated[str, StringConstraints(strip_whitespace=T
 
 
 class TranscodingSettingsRead(BaseModel):
-    execution_mode: Literal["hardware_required", "cpu_only"] = "hardware_required"
+    execution_mode: Literal["hardware_required", "hardware_preferred", "cpu_only"] = "hardware_required"
     cpu_budget_percent: int = Field(default=90, ge=1, le=100)
     cpu_parallel_jobs: Literal["auto"] | int = Field(default="auto")
     accelerator_names: AcceleratorNames = Field(default_factory=dict)
@@ -109,7 +109,7 @@ class TranscodingSettingsRead(BaseModel):
 
 
 class TranscodingSettingsUpdate(BaseModel):
-    execution_mode: Literal["hardware_required", "cpu_only"] | None = None
+    execution_mode: Literal["hardware_required", "hardware_preferred", "cpu_only"] | None = None
     cpu_budget_percent: int | None = Field(default=None, ge=1, le=100)
     cpu_parallel_jobs: Literal["auto"] | Annotated[int, Field(ge=1, le=64)] | None = None
     accelerator_names: AcceleratorNames | None = None

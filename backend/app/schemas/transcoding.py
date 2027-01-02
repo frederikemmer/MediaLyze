@@ -125,7 +125,7 @@ class TranscodePlan(BaseModel):
     # request contract backwards-compatible while preserving the global
     # hardware-required default for older API clients.
     output_mode: Literal["transcode_output", "same_directory", "replace_original"] | None = None
-    execution_mode: Literal["hardware_required", "cpu_only"] | None = None
+    execution_mode: Literal["hardware_required", "hardware_preferred", "cpu_only"] | None = None
     replacement_confirmed: bool = False
     # ``local`` is the compatibility default for existing API clients.  The
     # new editor sends ``automatic`` when federation is enabled.
@@ -278,7 +278,7 @@ class TranscodePresetDefinition(BaseModel):
         "custom",
     ] = "none"
     filename_cleanup_regex: str | None = Field(default=None, max_length=256)
-    execution_mode: Literal["inherit", "hardware_required", "cpu_only"] = "inherit"
+    execution_mode: Literal["inherit", "hardware_required", "hardware_preferred", "cpu_only"] = "inherit"
 
 
 class TranscodePresetCreate(BaseModel):
@@ -880,6 +880,20 @@ class FileTranscodeRead(BaseModel):
 class TranscodeJobPageRead(BaseModel):
     items: list[TranscodeJobRead] = Field(default_factory=list)
     total: int = 0
+
+
+class DesktopTranscodeActivityItem(BaseModel):
+    filename: str
+    remote_worker: bool
+    status: str
+    phase: str
+    progress_percent: float
+
+
+class DesktopTranscodeActivityRead(BaseModel):
+    running: int = 0
+    waiting: int = 0
+    items: list[DesktopTranscodeActivityItem] = Field(default_factory=list)
 
 
 class TranscodeFederationSettingsRead(BaseModel):

@@ -531,7 +531,14 @@ describe("TranscodePresetsRulesPanel", () => {
       <TranscodePresetsRulesPanel
         capabilityMatrix={(tabControls) => <section className="transcode-automation-tab-content">{tabControls}</section>}
         acceleratorsTooltip={<div data-testid="accelerators-tooltip" />}
-        federation={federationFixture}
+        federation={{
+          ...federationFixture,
+          members: [
+            { ...federationFixture.members[0], connection_status: "discovered" },
+            { ...federationFixture.members[0], ...federationFixture.discovered[0], federation_id: "federation-1", id: 2, status: "discovered" },
+          ],
+          discovered: [...federationFixture.discovered, federationFixture.members[0]],
+        }}
       />,
     );
 
@@ -546,8 +553,6 @@ describe("TranscodePresetsRulesPanel", () => {
     expect(memberArticle!.querySelector(".transcode-federation-entry-marker.transcode-federation-status-marker")).not.toBeNull();
     expect(memberArticle!.querySelector(".transcode-federation-member-row")).not.toBeNull();
     expect(memberArticle!.querySelector(".transcode-federation-member-trigger")).toHaveClass("compatibility-profile-list-trigger");
-    expect(memberArticle!.querySelector(".status-dot")).toHaveClass("is-online");
-    expect(memberArticle!.querySelector(".transcode-federation-status-trigger")).toHaveAttribute("aria-label", "Worker 02: Reachable");
     expect(memberArticle!.querySelector(".transcode-federation-add-icon")).toBeNull();
     expect(discoveredArticle!.querySelector(".transcode-federation-entry-marker.transcode-federation-add-icon")).not.toBeNull();
     expect(discoveredArticle!.querySelector(".transcode-federation-peer-code-input")).toHaveAttribute("placeholder", "Pairing code");

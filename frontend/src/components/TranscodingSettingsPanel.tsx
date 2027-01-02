@@ -830,6 +830,7 @@ export function TranscodingSettingsPanel({
               onChange={(event) => updateDraft("execution_mode", event.target.value as TranscodingSettings["execution_mode"])}
             >
               <option value="hardware_required">{t("transcoding.hardwareRequired")}</option>
+              <option value="hardware_preferred">{t("transcoding.hardwarePreferred")}</option>
               <option value="cpu_only">{t("transcoding.cpuOnly")}</option>
             </select>
           </div>

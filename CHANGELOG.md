@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## vUnreleased
 
+- Add Hardware preferred execution for local and federated transcoding, with a CPU fallback when compatible hardware is unavailable.
+- Honor explicit Federation worker assignments so jobs cannot run on the origin by mistake.
+- Keep MediaLyze Desktop running after its window closes and show local and incoming Federation transcoding activity in the system tray.
+- Rotate Federation pairing codes every 60 seconds to give users more time to enter them.
+- Show each Federation installation once and keep direct pairing available for peers learned through other members.
+- Advertise Linux desktop hostnames and active network interfaces for Federation, and preserve paired members’ connection status during peer discovery.
+- Fix remote transcoding jobs failing when FFmpeg reports progress.
 - Add an optional Linux ARM64 desktop dev build for Raspberry Pi testing.
 - Show Transcoding Federation controls in development builds for cross-device testing.
 - Update Vite and desktop build dependencies to address three Dependabot alerts.

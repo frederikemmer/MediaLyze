@@ -513,7 +513,11 @@ class ScanRuntimeManager:
                     update={
                         "target_mode": "local",
                         "target_member_id": None,
-                        "target_device_id": None,
+                        "target_device_id": (
+                            selected_plan.target_device_id
+                            if selected_plan.execution_mode == "hardware_preferred"
+                            else None
+                        ),
                     }
                 )
                 job, validation = queue_transcode_job(db, self.settings, media_file, local_plan)

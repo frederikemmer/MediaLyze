@@ -405,9 +405,11 @@ describe("TranscodingSettingsPanel", () => {
     expect(removePartialOutput).toHaveTextContent("Remove");
     expect(removePartialOutput).toHaveTextContent("Keep");
     expect(removePartialOutput.closest(".app-settings-performance-grid")).not.toBeNull();
-    fireEvent.change(executionMode, { target: { value: "cpu_only" } });
+    expect(screen.getByRole("option", { name: "Hardware preferred" })).toHaveValue("hardware_preferred");
+    fireEvent.change(executionMode, { target: { value: "hardware_preferred" } });
     await waitFor(() => expect(api.updateAppSettings).toHaveBeenCalled());
     const payload = vi.mocked(api.updateAppSettings).mock.calls[0]?.[0];
+    expect(payload?.transcoding).toHaveProperty("execution_mode", "hardware_preferred");
     expect(payload?.transcoding).not.toHaveProperty("selected_devices");
     fireEvent.change(removePartialOutput, { target: { value: "no" } });
     await waitFor(() => expect(api.updateAppSettings).toHaveBeenCalledWith({

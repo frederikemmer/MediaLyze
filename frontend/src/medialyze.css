@@ -8013,7 +8013,7 @@ select.settings-choice-input[multiple] {
 .transcode-federation-code { position: relative; min-height: 36px; overflow: hidden; }
 .transcode-federation-code.transcode-federation-header-code { min-height: 32px; padding-top: 2px; padding-bottom: 2px; }
 .transcode-federation-code-progress { position: absolute; right: 0; bottom: 0; left: 0; height: 2px; overflow: hidden; pointer-events: none; background: color-mix(in srgb, var(--accent-2) 20%, transparent); }
-.transcode-federation-code-progress > span { display: block; width: 100%; height: 100%; transform: scaleX(0); transform-origin: left center; background: var(--accent-2); animation: transcode-federation-pairing-code-progress var(--pairing-code-progress-duration, 30000ms) linear forwards; }
+.transcode-federation-code-progress > span { display: block; width: 100%; height: 100%; transform: scaleX(0); transform-origin: left center; background: var(--accent-2); animation: transcode-federation-pairing-code-progress var(--pairing-code-progress-duration, 60000ms) linear forwards; }
 @keyframes transcode-federation-pairing-code-progress { from { transform: scaleX(var(--pairing-code-progress-start, 0)); } to { transform: scaleX(1); } }
 .transcode-federation-address-copy.tooltip-trigger.secondary.icon-only-button { width: 27px; height: 27px; min-height: 27px; flex: 0 0 27px; border-radius: 7px; }
 .transcode-federation-address-copy .nav-icon { width: 15px; height: 15px; }

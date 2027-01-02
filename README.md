@@ -144,6 +144,7 @@ Desktop behavior:
 - choose local folders directly from the OS
 - choose mounted NAS / SMB locations and, on Windows, UNC paths such as `\\server\share\videos`
 - watch mode is limited to local paths; network paths fall back to scheduled scans
+- closing the main window keeps MediaLyze and its transcoding jobs running. Reopen it from the tray or by launching MediaLyze again. The tray shows local jobs and work received through Federation. On Linux, tray visibility depends on the desktop environment. Use the application menu or tray to quit completely.
 
 Release artifacts are packaged as:
 

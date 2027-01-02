@@ -1425,7 +1425,7 @@ export type TranscodePlan = {
   folder_cleanup_preset?: FilenameCleanupPreset | null;
   folder_cleanup_regex?: string | null;
   output_mode?: "transcode_output" | "same_directory" | "replace_original" | null;
-  execution_mode?: "hardware_required" | "cpu_only" | null;
+  execution_mode?: "hardware_required" | "hardware_preferred" | "cpu_only" | null;
   replacement_confirmed?: boolean;
   target_mode?: "local" | "automatic" | "member";
   target_member_id?: string | null;
@@ -1483,7 +1483,7 @@ export type TranscodePresetDefinition = {
   folder_language_code_format?: "iso_639_1" | "iso_639_2" | "iso_639_2_t" | "iso_639_3" | "bcp_47" | null;
   filename_cleanup_preset?: FilenameCleanupPreset | null;
   filename_cleanup_regex?: string | null;
-  execution_mode: "inherit" | "hardware_required" | "cpu_only";
+  execution_mode: "inherit" | "hardware_required" | "hardware_preferred" | "cpu_only";
 };
 
 export type TranscodePreset = {
@@ -2190,7 +2190,7 @@ export type AppSettings = {
 export type TranscodeAutomationTrigger = "scan" | "manual" | "interval";
 
 export type TranscodingSettings = {
-  execution_mode: "hardware_required" | "cpu_only";
+  execution_mode: "hardware_required" | "hardware_preferred" | "cpu_only";
   cpu_budget_percent: number;
   cpu_parallel_jobs: "auto" | number;
   gpu_parallel_jobs_per_device: number;

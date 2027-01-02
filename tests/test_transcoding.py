@@ -34,6 +34,7 @@ from backend.app.models.entities import (
     ScanStatus,
     SubtitleStream,
     TranscodeJob,
+    TranscodeRemoteAttempt,
     TranscodeVariant,
     VideoStream,
 )
@@ -2227,6 +2228,35 @@ def test_retention_removes_only_terminal_job_and_preserves_variant_and_media(mon
         assert db.get(MediaFile, media_file_id) is not None
 
 
+def test_desktop_transcode_activity_counts_local_jobs_and_incoming_attempts(monkeypatch, tmp_path):
+    factory = _session_factory()
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
+    with factory() as db:
+        media_file = _media_file(db, tmp_path)
+        job, _ = transcoding.queue_transcode_job(db, _settings(tmp_path), media_file, _compatibility_plan())
+        now = transcoding.utc_now()
+        for number, (status, job_id) in enumerate(
+            [("running", None), ("running", job.id), ("completed", None)], start=1,
+        ):
+            db.add(TranscodeRemoteAttempt(
+                id=f"attempt-{number}", global_job_id=f"job-{number}", attempt_number=1,
+                job_id=job_id, origin_installation_id="origin", target_installation_id="target",
+                status=status, processing_phase="transcoding", progress_percent=42,
+                source_filename="Remote Movie.mkv", source_sha256="0" * 64,
+                workspace_path=str(tmp_path), lease_token="lease",
+                lease_expires_at=now + timedelta(minutes=1), last_origin_contact_at=now,
+            ))
+        db.commit()
+
+        activity = transcoding.desktop_transcode_activity(db)
+
+    assert (activity.running, activity.waiting) == (1, 1)
+    remote, local = activity.items
+    assert remote.remote_worker and remote.filename == "Remote Movie.mkv"
+    assert (remote.phase, remote.progress_percent) == ("transcoding", 42)
+    assert not local.remote_worker and local.filename == Path(job.source_path_snapshot).name
+
+
 def test_transcode_job_listing_includes_source_video_metadata(monkeypatch, tmp_path) -> None:
     factory = _session_factory()
     monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: _capabilities())
@@ -2331,6 +2361,24 @@ def test_automatic_device_supports_all_output_codecs():
     assert resolved.target_device_id is None
     capabilities.encoders[-1].available = False
     assert transcoding._automatic_plan_device(plan, capabilities, source_codecs={}) is None
+
+
+@pytest.mark.parametrize("hardware_available", [True, False])
+def test_hardware_preferred_validates_with_hardware_or_cpu(monkeypatch, tmp_path, hardware_available):
+    capabilities = _capabilities()
+    capabilities.encoders[-1].available = hardware_available
+    monkeypatch.setattr(transcoding, "get_transcode_capabilities", lambda *_args, **_kwargs: capabilities)
+    with _session_factory()() as db:
+        source = _media_file(db, tmp_path)
+        plan = _compatibility_plan()
+        plan.execution_mode = "hardware_preferred"
+        plan.video_streams = [TranscodeStreamPlan(stream_index=0, action="encode", codec="h264")]
+        validation = transcoding.validate_transcode_plan(db, _settings(tmp_path), source, plan)
+
+    assert validation.valid, validation.errors
+    assert validation.normalized_plan.video_streams[0].encoder == ("h264_nvenc" if hardware_available else "libx264")
+    assert validation.hardware_backend == ("cuda" if hardware_available else None)
+    assert validation.device_id == ("cuda0" if hardware_available else "cpu")
 
 
 def test_automatic_selection_prefers_nvenc_and_respects_explicit_encoder():

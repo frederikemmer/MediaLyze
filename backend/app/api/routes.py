@@ -114,6 +114,7 @@ from backend.app.schemas.transcoding import (
     TranscodeFormattingPresetCreate,
     TranscodeFormattingPresetRead,
     TranscodeFormattingPresetUpdate,
+    DesktopTranscodeActivityRead,
     FileTranscodeRead,
     TranscodeAutomationPreviewRead,
     TranscodeAutomationRunRead,
@@ -274,6 +275,7 @@ from backend.app.services.media_service import (
 )
 from backend.app.services.transcoding import (
     TranscodeValidationError,
+    desktop_transcode_activity,
     get_file_transcode,
     get_transcode_capabilities,
     list_transcode_jobs,
@@ -708,6 +710,16 @@ def update_status(
     settings: Settings = Depends(get_app_settings),
 ) -> UpdateStatusRead:
     return get_or_check_update_status(db, settings)
+
+
+@router.get("/desktop/transcode-activity", response_model=DesktopTranscodeActivityRead)
+def desktop_transcode_activity_route(
+    db: Session = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+) -> DesktopTranscodeActivityRead:
+    if not settings.is_desktop:
+        raise HTTPException(status_code=404, detail="Not found")
+    return desktop_transcode_activity(db)
 
 
 @router.get("/desktop/update-reminder", response_model=DesktopUpdateReminderRead)

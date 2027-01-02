@@ -8,8 +8,14 @@ test("desktop packaged app includes all runtime CommonJS entry files", () => {
   assert.ok(Array.isArray(packagedFiles), "build.files must be configured");
   assert.deepEqual(
     packagedFiles,
-    expectEntries(packagedFiles, ["main.cjs", "preload.cjs", "ffprobe-paths.cjs", "update-download.cjs"])
+    expectEntries(packagedFiles, ["main.cjs", "preload.cjs", "tray.cjs", "ffprobe-paths.cjs", "update-download.cjs"])
   );
+});
+
+test("desktop packaging includes the tray icon", () => {
+  assert.ok(packageJson.build.extraResources.some(({ from, to }) =>
+    from === "../frontend/public/favicon-512.png" && to === "tray-icon.png"
+  ));
 });
 
 test("desktop packaging uses stable release artifact names", () => {

@@ -7,6 +7,7 @@ const net = require("node:net");
 const path = require("node:path");
 const { pipeline } = require("node:stream/promises");
 const { spawn } = require("node:child_process");
+const { createDesktopTray } = require("./tray.cjs");
 const { resolveFfmpegPath, resolveFfprobePath } = require("./ffprobe-paths.cjs");
 const {
   createInstallerIntegrityVerifier,
@@ -22,11 +23,19 @@ let backendProcess = null;
 let quitting = false;
 let backendPort = null;
 let activeInstallerDownload = null;
+let launchPromise = null;
+let stopTray = null;
 const desktopCredential = crypto.randomBytes(48).toString("base64url");
 
 if (process.argv.includes("--version")) {
   console.log(app.getVersion());
   app.exit(0);
+  return;
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  return;
 }
 
 function repoRoot() {
@@ -454,41 +463,63 @@ ipcMain.handle("medialyze:cancel-installer-download", () => {
 });
 
 async function launchDesktopApp() {
+  await app.whenReady();
+  if (quitting) return;
   const port = backendProcess && backendPort ? backendPort : await findFreePort();
+  if (quitting) return;
   if (!backendProcess) {
     startBackend(port);
   }
   await waitForHealth(port);
+  if (quitting) return;
   createMainWindow(port);
+  if (!stopTray) {
+    const iconPath = app.isPackaged
+      ? path.join(process.resourcesPath, "tray-icon.png")
+      : path.join(repoRoot(), "frontend", "public", "favicon-512.png");
+    try {
+      stopTray = createDesktopTray({
+        iconPath,
+        port,
+        credential: desktopCredential,
+        openWindow: showDesktopApp,
+        quit: () => app.quit(),
+      });
+    } catch (error) {
+      // The launcher still reopens the existing process on desktops without a tray.
+      console.warn("MediaLyze tray is unavailable:", error.message);
+    }
+  }
+}
+
+function showDesktopApp() {
+  if (quitting) return;
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    return;
+  }
+  if (!launchPromise) {
+    launchPromise = launchDesktopApp().catch((error) => {
+      if (quitting) return;
+      dialog.showErrorBox("MediaLyze failed to start", String(error));
+      app.quit();
+    }).finally(() => { launchPromise = null; });
+  }
 }
 
 app.on("before-quit", () => {
   quitting = true;
+  stopTray?.();
+  stopTray = null;
   stopBackend();
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
-    app.quit();
-  }
+  // Keep the sidecar, tray, and single-instance launcher alive until explicit quit.
 });
 
-app.on("activate", async () => {
-  if (!mainWindow) {
-    try {
-      await launchDesktopApp();
-    } catch (error) {
-      dialog.showErrorBox("MediaLyze failed to start", String(error));
-      app.quit();
-    }
-  }
-});
-
-app.whenReady().then(async () => {
-  try {
-    await launchDesktopApp();
-  } catch (error) {
-    dialog.showErrorBox("MediaLyze failed to start", String(error));
-    app.quit();
-  }
-});
+app.on("activate", showDesktopApp);
+app.on("second-instance", showDesktopApp);
+void app.whenReady().then(showDesktopApp);

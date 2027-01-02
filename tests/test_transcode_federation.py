@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ from backend.app.schemas.transcoding import (
     TranscodeStreamPlan,
 )
 from backend.app.services import transcode_federation as federation
+from backend.app.services import transcoding
 from backend.app.utils.time import utc_now
 
 
@@ -104,6 +106,52 @@ def _attempt(tmp_path: Path) -> TranscodeRemoteAttempt:
         lease_expires_at=now + timedelta(minutes=2),
         last_origin_contact_at=now,
     )
+
+
+def test_remote_attempt_processes_progress_and_prepares_result(tmp_path: Path, monkeypatch) -> None:
+    settings = _settings(tmp_path)
+    session_factory = _session_factory()
+    source = tmp_path / "source.mkv"
+    source.write_bytes(b"test source")
+    output = tmp_path / ".result.mkv.part"
+    with session_factory() as db:
+        attempt = _attempt(tmp_path)
+        attempt.source_snapshot = {"duration_seconds": 2.0}
+        db.add(attempt)
+        db.flush()
+        upload = federation.create_transfer(
+            db, attempt, direction="upload", role="source", relative_name=source.name,
+            local_path=source, total_bytes=source.stat().st_size,
+            sha256=federation.sha256_file(source), chunk_size=1024,
+        )
+        upload.status = "complete"
+        db.commit()
+
+    command = [
+        sys.executable, "-c",
+        "from pathlib import Path; import sys; "
+        "Path(sys.argv[1]).write_bytes(b'remuxed'); "
+        "print('out_time_us=2000000\\nspeed=2x\\nprogress=end')",
+        str(output),
+    ]
+    monkeypatch.setattr(federation, "SessionLocal", session_factory)
+    monkeypatch.setattr(federation, "get_transcode_capabilities", lambda settings: None)
+    monkeypatch.setattr(federation, "transcode_capacity", lambda settings: {"cpu_parallel_jobs": 1})
+    monkeypatch.setattr(
+        transcoding, "validate_transcode_plan",
+        lambda *args, **kwargs: SimpleNamespace(
+            valid=True, hardware_backend=None, ffmpeg_arguments=command,
+        ),
+    )
+    federation.run_remote_attempt("attempt-1", settings)
+
+    with session_factory() as db:
+        attempt = db.get(TranscodeRemoteAttempt, "attempt-1")
+        assert attempt.status == "result_ready", attempt.error
+        assert attempt.processed_seconds == 2.0
+        assert attempt.speed == "2.00x"
+        assert attempt.progress_percent == 100
+        assert attempt.result_size_bytes == len(b"remuxed")
 
 
 def test_remote_media_object_exposes_nullable_library_root_identity(tmp_path: Path) -> None:
@@ -382,6 +430,7 @@ def test_federation_settings_expose_hostname_and_ip_pairing_endpoints(
         }
     )
 
+    monkeypatch.setattr(federation.psutil, "net_if_addrs", lambda: {})
     monkeypatch.setattr(federation.socket, "gethostname", lambda: "medialyze-nas")
     monkeypatch.setattr(federation.socket, "getfqdn", lambda: "medialyze-nas.local")
 
@@ -412,6 +461,47 @@ def test_federation_settings_expose_hostname_and_ip_pairing_endpoints(
         "http://[2001:db8::20]:8091",
     ]
     assert set(result.hostname_urls + result.ip_urls).issubset(advertised)
+
+
+def test_linux_desktop_advertises_active_interfaces_when_hostname_resolves_to_loopback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(federation.sys, "platform", "linux")
+    monkeypatch.setattr(federation.socket, "gethostname", lambda: "dev-pi")
+    monkeypatch.setattr(federation.socket, "getfqdn", lambda: "dev-pi")
+    monkeypatch.setattr(
+        federation.socket, "getaddrinfo",
+        lambda *args, **kwargs: [(federation.socket.AF_INET, 0, 0, "", ("127.0.1.1", 0))],
+    )
+    monkeypatch.setattr(federation.psutil, "net_if_addrs", lambda: {
+        "eth0": [SimpleNamespace(family=federation.socket.AF_INET, address="192.168.178.150")],
+        "wlan0": [SimpleNamespace(family=federation.socket.AF_INET, address="192.168.178.151")],
+    })
+    monkeypatch.setattr(federation.psutil, "net_if_stats", lambda: {
+        "eth0": SimpleNamespace(isup=True), "wlan0": SimpleNamespace(isup=False),
+    })
+
+    settings = _settings(tmp_path).model_copy(update={"federation_port": 8091})
+    state = {"endpoint_urls": ["http://100.67.27.75:8091"]}
+
+    assert federation._local_network_endpoints(settings, state) == (
+        ["http://dev-pi:8091"], ["http://100.67.27.75:8091", "http://192.168.178.150:8091"],
+    )
+
+
+def test_discovery_does_not_replace_paired_members_direct_connection_state() -> None:
+    with _session_factory()() as db:
+        descriptor = {"installation_id": "pi", "display_name": "DEV-PI", "accept_jobs": True}
+        member = federation._upsert_member(db, descriptor, shared_secret="test-shared-key")
+        db.flush()
+        discovery = dict(descriptor, accept_jobs=False, endpoint_urls=["http://dev-pi:8091"])
+        federation._upsert_member(db, discovery, connection_status="discovered", reachable=False)
+
+        assert member.status == "active"
+        assert member.connection_status == "connected"
+        assert member.reachable is True
+        assert member.accept_jobs is True
+        assert member.endpoint_urls == ["http://dev-pi:8091"]
 
 
 def test_federation_settings_expose_listener_failure(
@@ -1002,6 +1092,21 @@ def test_lan_discovery_excludes_the_local_installation_and_its_endpoints(
     assert [peer["installation_id"] for peer in found] == ["remote-installation"]
 
 
+def test_federation_read_omits_paired_installations_from_lan_discovery(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    paired = {"installation_id": "paired", "display_name": "Paired"}
+    known = {"installation_id": "known", "display_name": "Known"}
+    with _session_factory()() as db:
+        federation._upsert_member(db, paired, shared_secret="test-shared-key", reachable=False)
+        federation._upsert_member(db, known, connection_status="discovered")
+        db.commit()
+
+        result = federation.federation_read(db, settings, [paired, known, known])
+
+    assert {member.installation_id for member in result.members} == {"paired", "known"}
+    assert [peer.installation_id for peer in result.discovered] == ["known"]
+
+
 def test_federation_read_keeps_an_excluded_lan_peer_available_for_re_pairing(tmp_path: Path) -> None:
     SessionLocal = _session_factory()
     settings = _settings(tmp_path).model_copy(update={"federation_enabled": True})
@@ -1184,13 +1289,13 @@ def test_pairing_code_state_keeps_stable_identity_and_rotates_future_pairings(tm
         assert federation.verify_pairing_code(settings, second, new_code)
 
 
-def test_pairing_code_is_six_digits_and_rotates_every_thirty_seconds(
+def test_pairing_code_is_six_digits_and_rotates_every_minute(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     SessionLocal = _session_factory()
     settings = _settings(tmp_path)
-    clock = {"now": 1000.25}
+    clock = {"now": 960.25}
     monkeypatch.setattr(federation.time, "time", lambda: clock["now"])
     monkeypatch.setattr(federation, "_new_pairing_secret", lambda: "a" * 64)
 
@@ -1199,17 +1304,62 @@ def test_pairing_code_is_six_digits_and_rotates_every_thirty_seconds(
         first_code = first["pairing_code"]
         assert len(first_code) == 6
         assert first_code.isascii() and first_code.isdecimal()
-        assert federation.PAIRING_CODE_ROTATION_SECONDS == 30
+        assert federation.PAIRING_CODE_ROTATION_SECONDS == 60
         assert federation.pairing_code_expires_at() == 1020
 
-        clock["now"] = 1030.25
+        clock["now"] = 1019.99
+        assert federation.get_federation_state(db, settings)["pairing_code"] == first_code
+
+        clock["now"] = 1020.25
         second = federation.get_federation_state(db, settings)
         second_code = second["pairing_code"]
         assert second_code != first_code
         assert federation.verify_pairing_code(settings, second, second_code)
 
-        clock["now"] = 1060.25
+        assert federation.verify_pairing_code(settings, second, first_code)
+
+        clock["now"] = 1050.25
         assert not federation.verify_pairing_code(settings, second, first_code)
+
+
+def test_explicit_member_assignment_does_not_run_on_faster_local_worker(tmp_path: Path, monkeypatch):
+    local = _candidate("nas", is_local=True)
+    remote = _candidate("worker", is_local=False, speed_factor=10)
+    monkeypatch.setattr(federation, "candidates_for_plan", lambda *_args: [local, remote])
+    media = SimpleNamespace(size_bytes=3_368_755, duration_seconds=30.0)
+    plan = _cpu_plan("member").model_copy(update={"target_member_id": "worker"})
+
+    with _session_factory()() as db:
+        selection = federation.choose_worker_for_media_file(db, _settings(tmp_path), media, plan)
+
+    assert selection.candidate is remote
+
+
+def test_hardware_preferred_picks_a_hardware_worker_then_falls_back_to_cpu():
+    cpu = _candidate("local", is_local=True)
+    remote = _candidate("remote", is_local=False, speed_factor=10)
+    remote.capabilities["devices"] = [
+        {"id": "cuda0", "name": "GPU", "vendor": "nvidia", "backend": "cuda", "status": "available"},
+    ]
+    remote.capabilities["encoders"].append({
+        "name": "h264_nvenc", "available": True, "tested": True,
+        "hardware": True, "device_ids": ["cuda0"],
+    })
+    plan = _cpu_plan("automatic").model_copy(update={"execution_mode": "hardware_preferred"})
+
+    selection = federation.select_worker([cpu, remote], plan, source_size_bytes=1000, duration_seconds=60)
+    assert selection.candidate is remote
+    assert selection.resolved_plan.execution_mode == "hardware_required"
+    assert selection.resolved_plan.video_streams[0].encoder == "h264_nvenc"
+
+    remote.resources["resource_policy"] = {"gpu": {"cuda0": False}}
+    selection = federation.select_worker([cpu, remote], plan, source_size_bytes=1000, duration_seconds=60)
+    assert selection.candidate is cpu
+    assert selection.resolved_plan.video_streams[0].encoder == "libx264"
+
+    selection = federation.select_worker([remote], plan, source_size_bytes=1000, duration_seconds=60)
+    assert selection.resolved_plan.execution_mode == "cpu_only"
+    assert selection.resolved_plan.video_streams[0].encoder == "libx264"
 
 
 def test_worker_selection_accounts_for_network_and_prefers_local_on_true_tie() -> None:

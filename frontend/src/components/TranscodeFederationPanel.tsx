@@ -10,7 +10,7 @@ import { TooltipTrigger } from "./TooltipTrigger";
 
 type PendingAction = "save" | "reset" | string | null;
 
-const PAIRING_CODE_ROTATION_SECONDS = 30;
+const PAIRING_CODE_ROTATION_SECONDS = 60;
 const PAIRING_CODE_ROTATION_MS = PAIRING_CODE_ROTATION_SECONDS * 1000;
 
 type TranscodeFederationPanelProps = {

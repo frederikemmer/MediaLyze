@@ -1092,7 +1092,20 @@ export function TranscodePresetsRulesPanel({
   };
 
   const libraryNames = useMemo(() => new Map(libraries.map((library) => [library.id, library.name])), [libraries]);
-  const federationMembers = federation?.members ?? [];
+  const knownMembers = federation?.members ?? [];
+  const pairedIds = new Set(knownMembers.filter((member) => member.status === "active").map((member) => member.installation_id));
+  const pairablePeers = new Map<string, TranscodeFederation["discovered"][number]>();
+  for (const member of knownMembers) {
+    if (member.status === "discovered" && member.endpoint_urls.length) {
+      pairablePeers.set(member.installation_id, member);
+    }
+  }
+  for (const peer of federation?.discovered ?? []) {
+    if (peer.endpoint_urls.length && !pairedIds.has(peer.installation_id)) {
+      pairablePeers.set(peer.installation_id, peer);
+    }
+  }
+  const federationMembers = knownMembers.filter((member) => !pairablePeers.has(member.installation_id));
   const activeRulePreset = useMemo(() => presets.find((preset) => preset.id === ruleDraft?.profile_id), [presets, ruleDraft?.profile_id]);
   const filteredPresets = useMemo(() => {
     const query = presetSearch.trim().toLocaleLowerCase();
@@ -1924,7 +1937,7 @@ export function TranscodePresetsRulesPanel({
             </article>
           );
         }) : null}
-        {federation?.discovered.map((peer) => {
+        {Array.from(pairablePeers.values()).map((peer) => {
           const peerEndpoint = peer.endpoint_urls[0] ?? peer.installation_id;
           const peerName = peer.display_name?.trim() || peerEndpoint;
           const endpointIsName = peerName.replace(/\/+$/, "").toLocaleLowerCase() === peerEndpoint.replace(/\/+$/, "").toLocaleLowerCase();
@@ -1958,7 +1971,7 @@ export function TranscodePresetsRulesPanel({
             </article>
           );
         })}
-        {federation !== null && !federationMembers.length && !federation.discovered.length ? <p className="compatibility-profile-search-empty">{t("transcoding.federation.noMembers")}</p> : null}
+        {federation !== null && !federationMembers.length && !pairablePeers.size ? <p className="compatibility-profile-search-empty">{t("transcoding.federation.noMembers")}</p> : null}
         {federation !== null ? (
           <article className="compatibility-profile-list-item transcode-federation-manual-item">
             <Plus aria-hidden="true" className="transcode-federation-entry-marker transcode-federation-add-icon" size={16} />
